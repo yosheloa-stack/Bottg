@@ -212,6 +212,7 @@ async def cmd_admin(message: Message, config: Config, bot: Bot) -> None:
         "<code>/preco dima620 25,00</code> — pacote de diamantes\n"
         "<code>/preco snickers 5,00</code>\n"
         "<code>/preco likes 3,00</code> — likes envio único\n"
+        "<code>/preco 2k 5,00</code> — 2000 likes\n"
         "<code>/margem 30</code> — margem % dos presentes sobre o custo\n"
         "<code>/precopresente ID 9,90</code> — preço fixo de um presente\n"
         "<code>/catalogo</code> — presentes, custo e preço de venda\n"
@@ -336,6 +337,7 @@ async def cmd_products_status(
     for code in (
         "autolike220",
         "autolike500",
+        "likes2k",
         "passe",
         "reseller_access",
         "bot_rental",
