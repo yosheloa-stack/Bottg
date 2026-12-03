@@ -39,6 +39,9 @@ def products_menu(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=t(lang, "btn_auto500"), callback_data="shop:auto500"),
     )
     kb.row(
+        InlineKeyboardButton(text=t(lang, "btn_likes2k"), callback_data="shop:likes2k"),
+    )
+    kb.row(
         InlineKeyboardButton(text=t(lang, "btn_passe"), callback_data="nav:v2:passe"),
         InlineKeyboardButton(text=t(lang, "btn_reseller"), callback_data="shop:reseller"),
     )

@@ -25,6 +25,7 @@ from app.services.autolike import AutoLikeApi
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi
 from app.services.likes import LikesApi
+from app.services.likesystem import LikeSystemApi
 from app.services.passe import PasseApi
 from app.services.payments import MercadoPagoGateway
 from app.services.support_ai import SquareCloudAI
@@ -44,6 +45,7 @@ OWNER_SETTING_LABELS = {
     "PASSE_API_KEY": "Passe API Key",
     "MERCADOPAGO_ACCESS_TOKEN": "Mercado Pago Access Token",
     "SQUARECLOUD_AI_KEY": "Square Cloud AI Key (suporte)",
+    "LIKESYSTEM_API_KEY": "LikeSystem API Key",
 }
 
 
@@ -68,6 +70,9 @@ PRODUCT_ALIASES = {
     "bot": "bot_rental",
     "passe": "passe",
     "vip": "vip_access",
+    "likes2k": "likes2k",
+    "2k": "likes2k",
+    "2000": "likes2k",
     # Legado
     "7": "like2_7d",
     "7d": "like2_7d",
@@ -217,6 +222,7 @@ async def cmd_admin(message: Message, config: Config, bot: Bot) -> None:
         "<code>/descontorevenda 20</code> — desconto em %\n"
         "<code>/setkey ffhub CHAVE</code>\n"
         "<code>/setkey autosystem CHAVE</code>\n"
+        "<code>/setkey likesystem CHAVE</code>\n"
         "<code>/setkey mp ACCESS_TOKEN</code>\n"
         "<code>/setkey passe CHAVE</code>\n"
         "<code>/setkey ia CHAVE</code> — IA do suporte (Square Cloud)\n"
@@ -401,6 +407,7 @@ async def cmd_setkey(
     likes_api: LikesApi,
     autosystem_likes_api: AutoSystemLikesApi,
     ffhub_shop: FFHubShopApi,
+    likesystem_api: LikeSystemApi,
     passe: PasseApi,
     gateway: MercadoPagoGateway,
     support_ai: SquareCloudAI,
@@ -419,6 +426,7 @@ async def cmd_setkey(
             "Use no privado:\n"
             "<code>/setkey ffhub SUA_CHAVE</code>\n"
             "<code>/setkey autosystem SUA_CHAVE</code>\n"
+            "<code>/setkey likesystem SUA_CHAVE</code>\n"
             "<code>/setkey mp ACCESS_TOKEN</code>\n"
             "<code>/setkey passe SUA_CHAVE</code>\n"
             "<code>/setkey ia SUA_CHAVE</code>"
@@ -434,6 +442,7 @@ async def cmd_setkey(
         "mercadopago": "MERCADOPAGO_ACCESS_TOKEN",
         "passe": "PASSE_API_KEY",
         "likes": "LIKES_API_KEY",
+        "likesystem": "LIKESYSTEM_API_KEY",
         "ia": "SQUARECLOUD_AI_KEY",
         "ai": "SQUARECLOUD_AI_KEY",
     }
@@ -453,6 +462,8 @@ async def cmd_setkey(
         passe._key = value
     elif key == "LIKES_API_KEY":
         likes_api._key = value
+    elif key == "LIKESYSTEM_API_KEY":
+        likesystem_api._key = value
     elif key == "SQUARECLOUD_AI_KEY":
         support_ai._key = value
 

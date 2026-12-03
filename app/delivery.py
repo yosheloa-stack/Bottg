@@ -132,12 +132,20 @@ class DeliveryService:
             "ffhub_autolike",
             "ffhub_like_once",
             "autosystem_autolike",
+            "likesystem_2k",
         }:
             if order["status"] in {"awaiting_id", "active"}:
                 return True
             await self.db.update_order_status(order_id, "awaiting_id")
             days = int(order.get("plan_days") or product.days or 0)
-            if product.delivery == "ffhub_like_once":
+            if product.delivery == "likesystem_2k":
+                prompt = (
+                    "✅ <b>Pagamento confirmado!</b>\n\n"
+                    "❤️ Seus <b>2.000 likes</b> estão prontos para envio.\n\n"
+                    "Agora envie somente o <b>UID</b> da conta que vai receber "
+                    "os likes."
+                )
+            elif product.delivery == "ffhub_like_once":
                 prompt = texts.LIKE2_SINGLE_ASK_ID
             elif product.delivery == "autosystem_autolike":
                 prompt = (
