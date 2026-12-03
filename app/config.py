@@ -54,6 +54,8 @@ class Config:
     passe_api_key: str
     ffhub_base_url: str
     ffhub_api_key: str
+    likesystem_base_url: str
+    likesystem_api_key: str
     default_region: str
 
     mp_access_token: str
@@ -95,6 +97,7 @@ def load_config() -> Config:
     price_autolike500_day = Decimal(_get("PRICE_AUTOLIKE500_DAY", "0.00"))
     price_reseller_access = Decimal(_get("PRICE_RESELLER_ACCESS", "0.00"))
     price_bot_rental = Decimal(_get("PRICE_BOT_RENTAL_30D", "0.00"))
+    price_likes2k = Decimal(_get("PRICE_LIKES2K", "0.00"))
     price_like2_single = Decimal(_get("PRICE_LIKE2_SINGLE", "0.00"))
     price_like2_7d = Decimal(_get("PRICE_LIKE2_7D", "0.00"))
     price_like2_15d = Decimal(_get("PRICE_LIKE2_15D", "0.00"))
@@ -134,6 +137,16 @@ def load_config() -> Config:
             ),
             price=price_autolike500_day,
             delivery="ffhub_autolike",
+        ),
+        "likes2k": Product(
+            code="likes2k",
+            title="❤️ 2000 Likes",
+            description=(
+                "Envio instantâneo de <b>2.000 likes</b> na sua conta "
+                "de Free Fire."
+            ),
+            price=price_likes2k,
+            delivery="likesystem_2k",
         ),
         "reseller_access": Product(
             code="reseller_access",
@@ -228,6 +241,10 @@ def load_config() -> Config:
         passe_api_key=_get("PASSE_API_KEY", ""),
         ffhub_base_url=_get("FFHUB_BASE_URL", "https://ffhub-shop.shardweb.app"),
         ffhub_api_key=_get("FFHUB_API_KEY", ""),
+        likesystem_base_url=_get(
+            "LIKESYSTEM_BASE_URL", "https://likesystem.squareweb.app"
+        ),
+        likesystem_api_key=_get("LIKESYSTEM_API_KEY", ""),
         default_region=_get("DEFAULT_REGION", "BR"),
         mp_access_token=_get("MERCADOPAGO_ACCESS_TOKEN", ""),
         mp_webhook_secret=_get("MERCADOPAGO_WEBHOOK_SECRET", ""),

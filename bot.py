@@ -31,6 +31,7 @@ from app.services.autolike import AutoLikeApi
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import LikesApi
+from app.services.likesystem import LikeSystemApi
 from app.services.passe import PasseApi
 from app.services.support_ai import SquareCloudAI
 from app.support_agent import SupportAgent
@@ -507,6 +508,10 @@ async def main() -> None:
         config.ffhub_base_url,
         private_setting("FFHUB_API_KEY", config.ffhub_api_key),
     )
+    likesystem_api = LikeSystemApi(
+        config.likesystem_base_url,
+        private_setting("LIKESYSTEM_API_KEY", config.likesystem_api_key),
+    )
 
     # Likes Painel fica sem chamadas automáticas; /like usa apenas Auto System.
     passe = PasseApi(
@@ -537,6 +542,7 @@ async def main() -> None:
     dp["likes_api"] = likes_api
     dp["autosystem_likes_api"] = autosystem_likes_api
     dp["ffhub_shop"] = ffhub_shop
+    dp["likesystem_api"] = likesystem_api
     dp["passe"] = passe
     dp["gateway"] = gateway
     dp["delivery"] = delivery

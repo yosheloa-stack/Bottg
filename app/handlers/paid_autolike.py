@@ -1,6 +1,8 @@
 """Ativação do Auto-Like Premium após confirmação do PIX."""
 from __future__ import annotations
 
+import html
+
 from aiogram import F, Router
 from aiogram.types import Message
 
@@ -10,6 +12,7 @@ from app.database import Database
 from app.keyboards.inline import back_home
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
+from app.services.likesystem import LikeSystemApi
 from app.utils import clean_game_id
 
 router = Router(name="paid_autolike")
@@ -26,6 +29,7 @@ async def receive_paid_autolike_uid(
     config: Config,
     ffhub_shop: FFHubShopApi,
     autosystem_likes_api: AutoSystemLikesApi,
+    likesystem_api: LikeSystemApi,
 ) -> None:
     if not message.from_user or message.chat.type != "private":
         return
@@ -47,6 +51,7 @@ async def receive_paid_autolike_uid(
         "ffhub_autolike",
         "ffhub_like_once",
         "autosystem_autolike",
+        "likesystem_2k",
     }:
         await db.update_order_status(order["id"], "failed")
         await message.reply(
@@ -93,6 +98,44 @@ async def receive_paid_autolike_uid(
             "❤️ Por envio: <b>220 likes</b>\n"
             "⏰ Horário fixo: <b>09:00 da manhã</b>\n\n"
             "✅ O primeiro envio acontecerá na próxima janela das 09:00.",
+            reply_markup=back_home(),
+        )
+        return
+
+    if product.delivery == "likesystem_2k":
+        await db.update_order_status(order["id"], "paid")
+        sending = await message.reply("❤️ Enviando 2.000 likes...")
+        result = await likesystem_api.send_likes(uid, amount=2000)
+
+        if not result.ok:
+            await db.update_order_status(
+                order["id"],
+                "failed",
+                str(result.data or result.error or ""),
+            )
+            await sending.edit_text(
+                "⚠️ <b>Pagamento confirmado, mas o envio falhou.</b>\n\n"
+                f"🆔 UID: <code>{uid}</code>\n"
+                f"❌ {result.error or 'Erro desconhecido'}\n\n"
+                "O pedido ficou registrado para suporte.",
+                reply_markup=back_home(),
+            )
+            return
+
+        data = result.data if isinstance(result.data, dict) else {}
+        nickname = str(data.get("player_nickname") or "Jogador")
+        sent = data.get("likes_sent") or 2000
+
+        await db.update_order_status(order["id"], "delivered", str(data))
+        await db.decrement_stock(order["product_code"])
+
+        await sending.edit_text(
+            "❤️ <b>2000 LIKES ENVIADOS!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"👤 Jogador: <b>{html.escape(nickname)}</b>\n"
+            f"🆔 UID: <code>{uid}</code>\n"
+            f"❤️ Enviados: <b>+{sent}</b>\n\n"
+            "✅ Pedido concluído com sucesso.",
             reply_markup=back_home(),
         )
         return

@@ -506,6 +506,68 @@ async def custom_days_state(
     )
 
 
+@router.callback_query(F.data == "shop:likes2k")
+async def shop_likes2k(
+    query: CallbackQuery,
+    db: Database,
+    config: Config,
+) -> None:
+    await _ack(query)
+    try:
+        rp = await resolve_product(config, db, "likes2k")
+        if not rp:
+            await query.message.answer("⚠️ Produto indisponível.")
+            return
+
+        price, is_reseller, discount = await _effective_price(
+            db, rp, query.from_user.id
+        )
+
+        if not rp.service_ready:
+            await edit_screen(
+                query,
+                "⚠️ <b>Serviço temporariamente indisponível.</b>\n\n"
+                "A integração de envio de likes ainda não está configurada.\n"
+                "O dono precisa cadastrar a chave com "
+                "<code>/setkey likesystem CHAVE</code>.",
+                back_home(),
+            )
+            return
+
+        if price <= 0:
+            await edit_screen(
+                query,
+                "⚠️ <b>Preço ainda não configurado.</b>\n\n"
+                "Esse serviço será liberado em breve.",
+                back_home(),
+            )
+            return
+
+        if rp.stock == 0:
+            await edit_screen(query, texts.OUT_OF_STOCK, back_home())
+            return
+
+        reseller_line = (
+            f"\n🤝 Revendedor: <b>{discount}% de desconto aplicado</b>"
+            if is_reseller and discount > 0
+            else ""
+        )
+
+        await edit_screen(
+            query,
+            "❤️ <b>2000 LIKES</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Envio instantâneo de <b>2.000 likes</b> na sua conta "
+            "de Free Fire.\n\n"
+            f"💰 Valor: <b>R$ {format_price(price)}</b>"
+            f"{reseller_line}\n\n"
+            "Após o pagamento, você informará o UID da conta.",
+            checkout_menu("likes2k", allow_balance=True),
+        )
+    except Exception as exc:  # noqa: BLE001
+        await _customer_callback_error(query, "likes2k", exc)
+
+
 @router.callback_query(F.data == "shop:passe")
 async def shop_passe(
     query: CallbackQuery,
@@ -869,6 +931,11 @@ async def _checkout_details(
         if not is_valid_game_id(uid) or rp.stock == 0:
             return None
         return price, rp.title, uid, 0
+
+    if code == "likes2k":
+        if rp.stock == 0:
+            return None
+        return price, rp.title, "", 0
 
     if code in {"reseller_access", "bot_rental"}:
         if rp.stock == 0:
