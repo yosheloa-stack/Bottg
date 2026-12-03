@@ -1219,6 +1219,16 @@ class Database:
             rows = await cur.fetchall()
         return [dict(r) for r in rows]
 
+    async def reserved_likesystem_orders(self, limit: int = 50) -> list[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT * FROM orders "
+            "WHERE product_code = 'likes2k' AND status = 'reserved' "
+            "ORDER BY id ASC LIMIT ?",
+            (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
     async def recent_binance_orders(self, since_ts: int) -> list[dict[str, Any]]:
         async with self.db.execute(
             "SELECT * FROM orders "
