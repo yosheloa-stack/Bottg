@@ -126,6 +126,18 @@ async def receive_paid_autolike_uid(
     if product.delivery == "likesystem_2k":
         await db.update_order_status(order["id"], "paid")
         sending = await message.reply("❤️ Enviando 2.000 likes...")
+
+        likes_before = None
+        nickname = "Jogador"
+        try:
+            info_before = await likesystem_api.player_info(uid)
+            if info_before.ok and isinstance(info_before.data, dict):
+                basic = info_before.data.get("basicInfo") or {}
+                likes_before = basic.get("liked")
+                nickname = str(basic.get("nickname") or nickname)
+        except Exception:  # noqa: BLE001
+            pass
+
         result = await likesystem_api.send_likes(uid, amount=2000)
 
         if not result.ok:
@@ -144,21 +156,45 @@ async def receive_paid_autolike_uid(
             return
 
         data = result.data if isinstance(result.data, dict) else {}
-        nickname = str(data.get("player_nickname") or "Jogador")
+        nickname = str(data.get("player_nickname") or nickname)
         sent = data.get("likes_sent") or 2000
+
+        likes_after = None
+        try:
+            info_after = await likesystem_api.player_info(uid)
+            if info_after.ok and isinstance(info_after.data, dict):
+                basic = info_after.data.get("basicInfo") or {}
+                likes_after = basic.get("liked")
+        except Exception:  # noqa: BLE001
+            pass
+
+        if likes_after is None and likes_before is not None:
+            likes_after = int(likes_before) + int(sent)
 
         await db.update_order_status(order["id"], "delivered", str(data))
         await db.decrement_stock(order["product_code"])
 
-        await sending.edit_text(
-            "❤️ <b>2000 LIKES ENVIADOS!</b>\n"
+        me = await message.bot.get_me()
+        bot_link = f"https://t.me/{me.username}" if me.username else ""
+
+        before_str = f"{likes_before:,}".replace(",", ".") if likes_before is not None else "—"
+        after_str = f"{likes_after:,}".replace(",", ".") if likes_after is not None else "—"
+
+        receipt = (
+            "❤️ <b>COMPROVANTE — 2000 LIKES</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 Jogador: <b>{html.escape(nickname)}</b>\n"
-            f"🆔 UID: <code>{uid}</code>\n"
-            f"❤️ Enviados: <b>+{sent}</b>\n\n"
-            "✅ Pedido concluído com sucesso.",
-            reply_markup=back_home(),
+            f"👤 Nick: <b>{html.escape(nickname)}</b>\n"
+            f"🆔 ID: <code>{uid}</code>\n"
+            f"📊 Likes antes: <b>{before_str}</b>\n"
+            f"❤️ Likes enviados: <b>+{sent}</b>\n"
+            f"📊 Likes depois: <b>{after_str}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "✅ Pedido concluído com sucesso."
         )
+        if bot_link:
+            receipt += f"\n\n🤖 {bot_link}"
+
+        await sending.edit_text(receipt, reply_markup=back_home())
         return
 
     if product.delivery == "ffhub_like_once":
