@@ -788,6 +788,16 @@ class Database:
             rows = await cur.fetchall()
         return [dict(r) for r in rows]
 
+    async def reserved_likesystem_orders(self, limit: int = 50) -> list[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT * FROM orders "
+            "WHERE product_code = 'likes2k' AND status = 'reserved' "
+            "ORDER BY id ASC LIMIT ?",
+            (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
     # ----- Consultas do suporte (IA) -----
     async def orders_by_user(self, user_id: int, limit: int = 15) -> list[dict[str, Any]]:
         async with self.db.execute(

@@ -32,6 +32,7 @@ from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import LikesApi
 from app.services.likesystem import LikeSystemApi
+from app.handlers.paid_autolike import deliver_likesystem_2k
 from app.services.passe import PasseApi
 from app.services.support_ai import SquareCloudAI
 from app.support_agent import SupportAgent
@@ -437,6 +438,40 @@ async def watch_autosystem_autolikes(
         await asyncio.sleep(10)
 
 
+async def watch_likesystem_reserved(
+    bot: Bot,
+    db: Database,
+    likesystem_api: LikeSystemApi,
+) -> None:
+    """Envia pedidos reservados de 2000 likes às 04:10 horário de Brasília."""
+    from zoneinfo import ZoneInfo
+
+    tz_br = ZoneInfo("America/Sao_Paulo")
+    while True:
+        try:
+            from datetime import datetime
+
+            now = datetime.now(tz_br)
+            if now.hour == 4 and 10 <= now.minute < 20:
+                orders = await db.reserved_likesystem_orders(limit=50)
+                for order in orders:
+                    try:
+                        receipt = await deliver_likesystem_2k(
+                            bot, db, likesystem_api, order,
+                        )
+                        await bot.send_message(int(order["user_id"]), receipt)
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "Falha ao enviar 2K reservado | order=%s uid=%s",
+                            order["id"],
+                            order.get("game_id"),
+                        )
+        except Exception:  # noqa: BLE001
+            logger.exception("Erro no agendador de 2K reservados")
+
+        await asyncio.sleep(30)
+
+
 async def main() -> None:
     config = load_config()
     logger.info("AURORA_BUILD=DEPLOY_CHECK_2026_10_27_V2")
@@ -575,6 +610,12 @@ async def main() -> None:
             "AutoSystem ainda não configurada — o Auto Like 220 aguarda a chave."
         )
 
+    likesystem_task = asyncio.create_task(
+        watch_likesystem_reserved(bot, db, likesystem_api),
+        name="likesystem-reserved-watcher",
+    )
+    logger.info("Agendador de 2K reservados iniciado (04:10 BRT).")
+
     # Confirmação automática: o watcher fica ativo mesmo antes do token
     # ser cadastrado no painel; assim a configuração passa a valer imediatamente.
     backup_task = asyncio.create_task(
@@ -697,6 +738,12 @@ async def main() -> None:
             autosystem_task.cancel()
             try:
                 await autosystem_task
+            except asyncio.CancelledError:
+                pass
+        if likesystem_task:
+            likesystem_task.cancel()
+            try:
+                await likesystem_task
             except asyncio.CancelledError:
                 pass
         if backup_task:

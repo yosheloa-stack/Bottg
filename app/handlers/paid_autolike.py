@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import html
+import logging
 
-from aiogram import F, Router
-from aiogram.types import Message
+from aiogram import Bot, F, Router
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app import texts
 from app.config import Config
@@ -14,6 +16,8 @@ from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likesystem import LikeSystemApi
 from app.utils import clean_game_id
+
+logger = logging.getLogger(__name__)
 
 router = Router(name="paid_autolike")
 
@@ -104,76 +108,19 @@ async def receive_paid_autolike_uid(
 
     if product.delivery == "likesystem_2k":
         await db.update_order_status(order["id"], "paid")
-        sending = await message.reply("❤️ Enviando 2.000 likes...")
-
-        likes_before = None
-        nickname = "Jogador"
-        try:
-            info_before = await likesystem_api.player_info(uid)
-            if info_before.ok and isinstance(info_before.data, dict):
-                basic = info_before.data.get("basicInfo") or {}
-                likes_before = basic.get("liked")
-                nickname = str(basic.get("nickname") or nickname)
-        except Exception:  # noqa: BLE001
-            pass
-
-        result = await likesystem_api.send_likes(uid, amount=2000)
-
-        if not result.ok:
-            await db.update_order_status(
-                order["id"],
-                "failed",
-                str(result.data or result.error or ""),
-            )
-            await sending.edit_text(
-                "⚠️ <b>Pagamento confirmado, mas o envio falhou.</b>\n\n"
-                f"🆔 UID: <code>{uid}</code>\n"
-                f"❌ {result.error or 'Erro desconhecido'}\n\n"
-                "O pedido ficou registrado para suporte.",
-                reply_markup=back_home(),
-            )
-            return
-
-        data = result.data if isinstance(result.data, dict) else {}
-        nickname = str(data.get("player_nickname") or nickname)
-        sent = data.get("likes_sent") or 2000
-
-        likes_after = None
-        try:
-            info_after = await likesystem_api.player_info(uid)
-            if info_after.ok and isinstance(info_after.data, dict):
-                basic = info_after.data.get("basicInfo") or {}
-                likes_after = basic.get("liked")
-        except Exception:  # noqa: BLE001
-            pass
-
-        if likes_after is None and likes_before is not None:
-            likes_after = int(likes_before) + int(sent)
-
-        await db.update_order_status(order["id"], "delivered", str(data))
-        await db.decrement_stock(order["product_code"])
-
-        me = await message.bot.get_me()
-        bot_link = f"https://t.me/{me.username}" if me.username else ""
-
-        before_str = f"{likes_before:,}".replace(",", ".") if likes_before is not None else "—"
-        after_str = f"{likes_after:,}".replace(",", ".") if likes_after is not None else "—"
-
-        receipt = (
-            "❤️ <b>COMPROVANTE — 2000 LIKES</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 Nick: <b>{html.escape(nickname)}</b>\n"
-            f"🆔 ID: <code>{uid}</code>\n"
-            f"📊 Likes antes: <b>{before_str}</b>\n"
-            f"❤️ Likes enviados: <b>+{sent}</b>\n"
-            f"📊 Likes depois: <b>{after_str}</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "✅ Pedido concluído com sucesso."
+        oid = order["id"]
+        kb = InlineKeyboardBuilder()
+        kb.row(
+            InlineKeyboardButton(text="⚡ Enviar agora", callback_data=f"ls2k:now:{oid}"),
         )
-        if bot_link:
-            receipt += f"\n\n🤖 {bot_link}"
-
-        await sending.edit_text(receipt, reply_markup=back_home())
+        kb.row(
+            InlineKeyboardButton(text="🕐 Reservar (04:10)", callback_data=f"ls2k:reserve:{oid}"),
+        )
+        await message.reply(
+            f"❤️ <b>2000 Likes</b> — UID: <code>{uid}</code>\n\n"
+            "Escolha como deseja receber:",
+            reply_markup=kb.as_markup(),
+        )
         return
 
     if product.delivery == "ffhub_like_once":
@@ -238,5 +185,125 @@ async def receive_paid_autolike_uid(
         "🔁 Frequência: <b>1 envio por dia</b>\n"
         "⏰ Horário fixo: <b>09:00 da manhã</b>\n\n"
         "✅ O primeiro envio acontecerá na próxima janela das 09:00.",
+        reply_markup=back_home(),
+    )
+
+
+async def deliver_likesystem_2k(
+    bot: Bot,
+    db: Database,
+    likesystem_api: LikeSystemApi,
+    order: dict,
+) -> str:
+    """Send 2000 likes and return the receipt text. Raises on failure."""
+    uid = str(order["game_id"])
+
+    likes_before = None
+    nickname = "Jogador"
+    try:
+        info_before = await likesystem_api.player_info(uid)
+        if info_before.ok and isinstance(info_before.data, dict):
+            basic = info_before.data.get("basicInfo") or {}
+            likes_before = basic.get("liked")
+            nickname = str(basic.get("nickname") or nickname)
+    except Exception:  # noqa: BLE001
+        pass
+
+    result = await likesystem_api.send_likes(uid, amount=2000)
+
+    if not result.ok:
+        await db.update_order_status(
+            order["id"], "failed", str(result.data or result.error or ""),
+        )
+        raise RuntimeError(result.error or "Erro desconhecido")
+
+    data = result.data if isinstance(result.data, dict) else {}
+    nickname = str(data.get("player_nickname") or nickname)
+    sent = data.get("likes_sent") or 2000
+
+    likes_after = None
+    try:
+        info_after = await likesystem_api.player_info(uid)
+        if info_after.ok and isinstance(info_after.data, dict):
+            basic = info_after.data.get("basicInfo") or {}
+            likes_after = basic.get("liked")
+    except Exception:  # noqa: BLE001
+        pass
+
+    if likes_after is None and likes_before is not None:
+        likes_after = int(likes_before) + int(sent)
+
+    await db.update_order_status(order["id"], "delivered", str(data))
+    await db.decrement_stock(order["product_code"])
+
+    me = await bot.get_me()
+    bot_link = f"https://t.me/{me.username}" if me.username else ""
+
+    before_str = f"{likes_before:,}".replace(",", ".") if likes_before is not None else "—"
+    after_str = f"{likes_after:,}".replace(",", ".") if likes_after is not None else "—"
+
+    receipt = (
+        "❤️ <b>COMPROVANTE — 2000 LIKES</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 Nick: <b>{html.escape(nickname)}</b>\n"
+        f"🆔 ID: <code>{uid}</code>\n"
+        f"📊 Likes antes: <b>{before_str}</b>\n"
+        f"❤️ Likes enviados: <b>+{sent}</b>\n"
+        f"📊 Likes depois: <b>{after_str}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "✅ Pedido concluído com sucesso."
+    )
+    if bot_link:
+        receipt += f"\n\n🤖 {bot_link}"
+    return receipt
+
+
+@router.callback_query(F.data.startswith("ls2k:now:"))
+async def cb_ls2k_now(
+    cb: CallbackQuery,
+    db: Database,
+    likesystem_api: LikeSystemApi,
+) -> None:
+    await cb.answer()
+    order_id = int((cb.data or "").split(":")[-1])
+    order = await db.get_order(order_id)
+    if not order or order["status"] != "paid":
+        await cb.message.edit_text("⚠️ Pedido não encontrado ou já processado.", reply_markup=back_home())
+        return
+
+    sending = await cb.message.edit_text("❤️ Enviando 2.000 likes...")
+    try:
+        receipt = await deliver_likesystem_2k(cb.bot, db, likesystem_api, order)
+    except RuntimeError as exc:
+        await sending.edit_text(
+            "⚠️ <b>Pagamento confirmado, mas o envio falhou.</b>\n\n"
+            f"🆔 UID: <code>{order['game_id']}</code>\n"
+            f"❌ {exc}\n\n"
+            "O pedido ficou registrado para suporte.",
+            reply_markup=back_home(),
+        )
+        return
+    await sending.edit_text(receipt, reply_markup=back_home())
+
+
+@router.callback_query(F.data.startswith("ls2k:reserve:"))
+async def cb_ls2k_reserve(
+    cb: CallbackQuery,
+    db: Database,
+) -> None:
+    await cb.answer()
+    order_id = int((cb.data or "").split(":")[-1])
+    order = await db.get_order(order_id)
+    if not order or order["status"] != "paid":
+        await cb.message.edit_text("⚠️ Pedido não encontrado ou já processado.", reply_markup=back_home())
+        return
+
+    await db.update_order_status(order_id, "reserved")
+    await cb.message.edit_text(
+        "🕐 <b>RESERVADO — 2000 LIKES</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 UID: <code>{order['game_id']}</code>\n"
+        "⏰ Envio programado: <b>04:10 (horário de Brasília)</b>\n\n"
+        "✅ Você receberá o comprovante assim que os likes forem enviados.",
         reply_markup=back_home(),
     )
