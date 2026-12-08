@@ -93,6 +93,7 @@ async def _panel_text(db: Database) -> str:
         "Quem não tiver VIP2 é bloqueado antes da FFHub ser chamada.\n\n"
         "Comandos:\n"
         "<code>/vip2 add ID 30</code>\n"
+        "<code>/vip2 ID 30</code> — atalho para add\n"
         "<code>/vip2 add ID 0</code> — permanente\n"
         "<code>/vip2 remove ID</code>\n"
         "<code>/vip2 status ID</code>\n"
@@ -131,6 +132,12 @@ async def cmd_vip2(
         return
 
     action = args[0].lower()
+
+    # Atalho do dono: "/vip2 ID 30" (sem "add") adiciona VIP2 direto.
+    # Antes o ID virava a ação e caía no "Ação inválida".
+    if args[0].isdigit():
+        args = ["add", *args]
+        action = "add"
 
     if action in {"add", "adicionar"}:
         if len(args) < 2 or not args[1].isdigit():
