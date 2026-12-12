@@ -24,6 +24,7 @@ from app.keyboards.inline import back_home
 from app.services.autolike import AutoLikeApi
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi
+from app.services.hublike import HublikeApi
 from app.services.likes import LikesApi
 from app.services.likesystem import LikeSystemApi
 from app.services.passe import PasseApi
@@ -210,6 +211,7 @@ async def cmd_admin(message: Message, config: Config, bot: Bot) -> None:
         "<code>/setkey mp ACCESS_TOKEN</code>\n"
         "<code>/setkey passe CHAVE</code>\n"
         "<code>/setkey ia CHAVE</code> — IA do suporte (Square Cloud)\n"
+        "<code>/setkey hublike URL</code> — URL da Hublike API\n"
         "<code>/giftcard 20</code> — gera Gift Card de R$ 20\n"
         "<code>/giftcard 20 5</code> — gera com 5 usos\n"
         "<code>/anuncios</code> — usar dentro do grupo de avisos\n"
@@ -371,6 +373,7 @@ async def cmd_setkey(
     passe: PasseApi,
     gateway: MercadoPagoGateway,
     support_ai: SquareCloudAI,
+    hublike_api: HublikeApi,
 ) -> None:
     if not message.from_user or not _is_admin(message.from_user.id, config):
         return
@@ -389,7 +392,8 @@ async def cmd_setkey(
             "<code>/setkey likesystem SUA_CHAVE</code>\n"
             "<code>/setkey mp ACCESS_TOKEN</code>\n"
             "<code>/setkey passe SUA_CHAVE</code>\n"
-            "<code>/setkey ia SUA_CHAVE</code>"
+            "<code>/setkey ia SUA_CHAVE</code>\n"
+            "<code>/setkey hublike URL</code>"
         )
         return
 
@@ -405,6 +409,7 @@ async def cmd_setkey(
         "likesystem": "LIKESYSTEM_API_KEY",
         "ia": "SQUARECLOUD_AI_KEY",
         "ai": "SQUARECLOUD_AI_KEY",
+        "hublike": "HUBLIKE_URL",
     }
     key = mapping.get(alias)
     if not key or not value:
@@ -426,6 +431,8 @@ async def cmd_setkey(
         likesystem_api._key = value
     elif key == "SQUARECLOUD_AI_KEY":
         support_ai._key = value
+    elif key == "HUBLIKE_URL":
+        hublike_api.base_url = value
 
     try:
         await message.delete()

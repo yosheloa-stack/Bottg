@@ -20,12 +20,29 @@ TIMEOUT = aiohttp.ClientTimeout(total=130)
 
 
 class HublikeApi:
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, *, enabled: bool = False) -> None:
         self._base = base_url.rstrip("/") if base_url else ""
+        self._enabled = enabled
+
+    @property
+    def base_url(self) -> str:
+        return self._base
+
+    @base_url.setter
+    def base_url(self, value: str) -> None:
+        self._base = value.rstrip("/") if value else ""
 
     @property
     def configured(self) -> bool:
         return bool(self._base)
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled and self.configured
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._enabled = value
 
     async def send_like(self, uid: str) -> LikesApiResult:
         if not self.configured:
