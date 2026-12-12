@@ -33,6 +33,7 @@ from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import LikesApi
 from app.services.likesystem import LikeSystemApi
 from app.handlers.paid_autolike import deliver_likesystem_2k
+from app.services.hublike import HublikeApi
 from app.services.passe import PasseApi
 from app.services.support_ai import SquareCloudAI
 from app.support_agent import SupportAgent
@@ -548,6 +549,10 @@ async def main() -> None:
         private_setting("LIKESYSTEM_API_KEY", config.likesystem_api_key),
     )
 
+    hublike_api = HublikeApi(
+        private_setting("HUBLIKE_URL", os.getenv("HUBLIKE_URL", "")),
+    )
+
     # Likes Painel fica sem chamadas automáticas; /like usa apenas Auto System.
     passe = PasseApi(
         config.api_base_url,
@@ -583,6 +588,7 @@ async def main() -> None:
     dp["delivery"] = delivery
     dp["support_ai"] = support_ai
     dp["support_agent"] = support_agent
+    dp["hublike_api"] = hublike_api
 
     register_handlers(dp)
 
