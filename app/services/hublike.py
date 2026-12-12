@@ -20,9 +20,10 @@ TIMEOUT = aiohttp.ClientTimeout(total=130)
 
 
 class HublikeApi:
-    def __init__(self, base_url: str, *, enabled: bool = False) -> None:
+    def __init__(self, base_url: str, *, enabled: bool = False, api_key: str = "") -> None:
         self._base = base_url.rstrip("/") if base_url else ""
         self._enabled = enabled
+        self._api_key = api_key
 
     @property
     def base_url(self) -> str:
@@ -35,6 +36,14 @@ class HublikeApi:
     @property
     def configured(self) -> bool:
         return bool(self._base)
+
+    @property
+    def api_key(self) -> str:
+        return self._api_key
+
+    @api_key.setter
+    def api_key(self, value: str) -> None:
+        self._api_key = value
 
     @property
     def enabled(self) -> bool:
@@ -51,7 +60,10 @@ class HublikeApi:
         url = f"{self._base}/like"
         try:
             async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
-                async with session.get(url, params={"uid": uid}) as resp:
+                headers = {}
+                if self._api_key:
+                    headers["X-API-Key"] = self._api_key
+                async with session.get(url, params={"uid": uid}, headers=headers) as resp:
                     try:
                         payload = await resp.json(content_type=None)
                     except Exception:

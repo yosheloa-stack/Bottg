@@ -410,6 +410,7 @@ async def cmd_setkey(
         "ia": "SQUARECLOUD_AI_KEY",
         "ai": "SQUARECLOUD_AI_KEY",
         "hublike": "HUBLIKE_URL",
+        "hublike_key": "HUBLIKE_KEY",
     }
     key = mapping.get(alias)
     if not key or not value:
@@ -433,6 +434,8 @@ async def cmd_setkey(
         support_ai._key = value
     elif key == "HUBLIKE_URL":
         hublike_api.base_url = value
+    elif key == "HUBLIKE_KEY":
+        hublike_api.api_key = value
 
     try:
         await message.delete()

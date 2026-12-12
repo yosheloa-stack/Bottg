@@ -552,6 +552,7 @@ async def main() -> None:
     hublike_api = HublikeApi(
         private_setting("HUBLIKE_URL", os.getenv("HUBLIKE_URL", "")),
         enabled=private_setting("HUBLIKE_ENABLED") == "1",
+        api_key=private_setting("HUBLIKE_KEY", os.getenv("HUBLIKE_KEY", "")),
     )
 
     # Likes Painel fica sem chamadas automáticas; /like usa apenas Auto System.
