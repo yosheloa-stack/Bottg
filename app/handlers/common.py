@@ -530,6 +530,14 @@ async def cb_orders(query: CallbackQuery, db: Database, config: Config) -> None:
         for o in mine:
             product = config.products.get(o["product_code"])
             title = product.title if product else o["product_code"]
+            if o["product_code"] == "kasane_produto":
+                import json as _json
+                try:
+                    _meta = _json.loads(o.get("metadata") or "{}")
+                    if _meta.get("nome"):
+                        title = f"🛍️ {html.escape(str(_meta['nome']))}"
+                except (TypeError, ValueError):
+                    pass
             if o["product_code"] == "gift":
                 import json as _json
                 try:

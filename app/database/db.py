@@ -1512,6 +1512,66 @@ class Database:
             await self.db.rollback()
             raise
 
+    @_serialized
+    async def spend_wallet_once(
+        self,
+        user_id: int,
+        amount_cents: int,
+        *,
+        order_id: int,
+        description: str = "",
+    ) -> tuple[bool, int, bool]:
+        """Débito idempotente por pedido: toque duplo não cobra duas vezes.
+
+        Retorna (ok, saldo_restante_centavos, ja_debitado).
+        """
+        amount_cents = max(0, int(amount_cents))
+        now = int(time.time())
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT 1 FROM wallet_transactions "
+                "WHERE order_id = ? AND kind = 'debit' LIMIT 1",
+                (int(order_id),),
+            ) as cur:
+                already = await cur.fetchone()
+            async with self.db.execute(
+                "SELECT balance_cents FROM wallets WHERE user_id = ?",
+                (int(user_id),),
+            ) as cur:
+                row = await cur.fetchone()
+            balance = int(row["balance_cents"]) if row else 0
+            if already:
+                await self.db.commit()
+                return True, balance, True
+            if balance < amount_cents:
+                await self.db.commit()
+                return False, balance, False
+            new_balance = balance - amount_cents
+            await self.db.execute(
+                """
+                INSERT INTO wallets (user_id, balance_cents, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    balance_cents = excluded.balance_cents,
+                    updated_at = excluded.updated_at
+                """,
+                (int(user_id), new_balance, now),
+            )
+            await self.db.execute(
+                """
+                INSERT INTO wallet_transactions
+                    (user_id, amount_cents, kind, order_id, description, created_at)
+                VALUES (?, ?, 'debit', ?, ?, ?)
+                """,
+                (int(user_id), -amount_cents, int(order_id), description, now),
+            )
+            await self.db.commit()
+            return True, new_balance, False
+        except Exception:
+            await self.db.rollback()
+            raise
+
     # ----- Revendedores -----
     async def is_reseller(self, user_id: int) -> bool:
         async with self.db.execute(

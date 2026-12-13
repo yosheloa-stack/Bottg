@@ -5,6 +5,7 @@ Todas as ações são restritas aos IDs em ADMIN_IDS.
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import re
 import secrets
@@ -24,6 +25,9 @@ from app.keyboards.inline import back_home
 from app.services.autolike import AutoLikeApi
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi
+from app.services.hublike import HublikeApi
+from app.produtos_loja import CAT_OFF_PREFIX, OFF_PREFIX, PRICE_PREFIX, price_cents_for
+from app.services.kasane_products import TIPOS, KasaneProductsApi, KasaneUnavailable
 from app.services.likes import LikesApi
 from app.services.likesystem import LikeSystemApi
 from app.services.passe import PasseApi
@@ -216,6 +220,10 @@ async def cmd_admin(message: Message, config: Config, bot: Bot) -> None:
         "<code>/margem 30</code> — margem % dos presentes sobre o custo\n"
         "<code>/precopresente ID 9,90</code> — preço fixo de um presente\n"
         "<code>/catalogo</code> — presentes, custo e preço de venda\n"
+        "<code>/catalogoloja</code> — produtos da loja: chave, custo e venda\n"
+        "<code>/preco produto CHAVE 9,90</code> — preço de um produto da loja\n"
+        "<code>/preco produto CHAVE reset|off|on</code> — padrão/desativa/reativa\n"
+        "<code>/preco categoria dima|passe|ninja|item|pacote off|on</code>\n"
         "<code>/saldoapi</code> — saldo da conta de produtos\n"
         "<code>/reembolsar PEDIDO</code> — estorna ao saldo do cliente\n"
         "<code>/concluir PEDIDO</code> — marca pedido como entregue\n"
@@ -228,6 +236,9 @@ async def cmd_admin(message: Message, config: Config, bot: Bot) -> None:
         "<code>/setkey passe CHAVE</code>\n"
         "<code>/setkey ia CHAVE</code> — IA do suporte (Square Cloud)\n"
         "<code>/binance</code> — pagamento USDT confirmado por e-mail\n"
+        "<code>/liberar</code> — liga/desliga a Hublike API\n"
+        "<code>/setkey hublike URL</code> — URL da Hublike API\n"
+        "<code>/setkey hublike_key CHAVE</code> — chave da Hublike API\n"
         "<code>/giftcard 20</code> — gera Gift Card de R$ 20\n"
         "<code>/giftcard 20 5</code> — gera com 5 usos\n"
         "<code>/anuncios</code> — usar dentro do grupo de avisos\n"
@@ -255,8 +266,13 @@ async def cmd_set_price_direct(
     message: Message,
     config: Config,
     db: Database,
+    kasane_produtos: KasaneProductsApi,
 ) -> None:
     if not message.from_user or not _is_admin(message.from_user.id, config):
+        return
+    raw_parts = (message.text or "").split()
+    if len(raw_parts) >= 2 and raw_parts[1].lower() in {"produto", "categoria"}:
+        await _set_loja_price(message, db, kasane_produtos, raw_parts)
         return
     parts = (message.text or "").split(maxsplit=2)
     if len(parts) < 3:
@@ -278,6 +294,109 @@ async def cmd_set_price_direct(
     await _save_price(message, db, config, code, value)
 
 
+async def _set_loja_price(
+    message: Message,
+    db: Database,
+    kasane_produtos: KasaneProductsApi,
+    parts: list[str],
+) -> None:
+    """Preço/desativação dos produtos da loja (kasane), sem código."""
+    kind = parts[1].lower()
+    if kind == "categoria":
+        if len(parts) < 4 or parts[2].lower() not in TIPOS or parts[3].lower() not in {"off", "on"}:
+            await message.reply(
+                "Use: <code>/preco categoria dima|passe|ninja|item|pacote off|on</code>"
+            )
+            return
+        tipo, action = parts[2].lower(), parts[3].lower()
+        await db.set_owner_setting(f"{CAT_OFF_PREFIX}{tipo}", "1" if action == "off" else "")
+        await message.reply(
+            f"{'⛔' if action == 'off' else '✅'} Categoria <b>{tipo}</b> "
+            f"{'desativada' if action == 'off' else 'reativada'} na loja."
+        )
+        return
+    if len(parts) < 4:
+        await message.reply(
+            "Use: <code>/preco produto CHAVE 9,90</code> · "
+            "<code>/preco produto CHAVE reset|off|on</code>\n"
+            "Veja as chaves em <code>/catalogoloja</code>."
+        )
+        return
+    chave, action = parts[2], parts[3].lower()
+    if action == "reset":
+        await db.set_owner_setting(f"{PRICE_PREFIX}{chave}", "")
+        await message.reply(f"✅ Produto <code>{html.escape(chave)}</code> voltou ao preço padrão.")
+        return
+    if action in {"off", "on"}:
+        await db.set_owner_setting(f"{OFF_PREFIX}{chave}", "1" if action == "off" else "")
+        await message.reply(
+            f"{'⛔' if action == 'off' else '✅'} Produto <code>{html.escape(chave)}</code> "
+            f"{'desativado' if action == 'off' else 'reativado'}."
+        )
+        return
+    value = _parse_price(parts[3])
+    if value is None:
+        await message.reply("⚠️ Preço inválido.")
+        return
+    await db.set_owner_setting(f"{PRICE_PREFIX}{chave}", f"{value:.2f}")
+    warn = ""
+    try:
+        products = await kasane_produtos.catalog(f"tg-{message.from_user.id}")
+        product = next((p for p in products if p.chave == chave), None)
+        if product is None:
+            warn = "\n⚠️ Chave não encontrada no catálogo atual (confira em /catalogoloja)."
+        elif product.custo_centavos and int(value * 100) < product.custo_centavos:
+            warn = f"\n⚠️ Abaixo do custo (R$ {format_price(product.custo_centavos / 100)})."
+    except KasaneUnavailable:
+        warn = "\n⚠️ Catálogo indisponível agora; preço salvo mesmo assim."
+    await message.reply(
+        f"✅ Preço do produto <code>{html.escape(chave)}</code>: "
+        f"<b>R$ {format_price(value)}</b>{warn}"
+    )
+
+
+@router.message(Command("catalogoloja"))
+async def cmd_catalogo_loja(
+    message: Message,
+    config: Config,
+    db: Database,
+    kasane_produtos: KasaneProductsApi,
+) -> None:
+    if not message.from_user or not _is_admin(message.from_user.id, config):
+        return
+    try:
+        products = await kasane_produtos.catalog(
+            f"tg-{message.from_user.id}", force=True
+        )
+    except KasaneUnavailable as exc:
+        await message.reply(
+            f"⚠️ Catálogo da loja indisponível (status {exc.status} {exc.code})."
+        )
+        return
+    lines = ["🛍️ <b>CATÁLOGO DA LOJA</b>", "chave · produto · custo → venda", ""]
+    for product in products:
+        cents = await price_cents_for(db, product, 0)
+        custo = (
+            f"R$ {format_price(product.custo_centavos / 100)}"
+            if product.custo_centavos
+            else "sem custo"
+        )
+        venda = f"<b>R$ {format_price(cents / 100)}</b>" if cents else "⛔ fora de venda"
+        flag = "⚠️ divergente · " if product.divergente else ""
+        lines.append(
+            f"{flag}<code>{html.escape(product.chave)}</code> · "
+            f"[{product.tipo}] {html.escape(product.nome)} · {custo} → {venda}"
+        )
+    lines += [
+        "",
+        "Ajustar: <code>/preco produto CHAVE 9,90|reset|off|on</code>",
+        "Categoria: <code>/preco categoria item off|on</code>",
+    ]
+    text = "\n".join(lines)
+    for i in range(0, len(text), 3800):
+        await message.answer(text[i:i + 3800])
+
+
 @router.message(Command("estoque"))
 async def cmd_set_stock_direct(
     message: Message,
@@ -286,11 +405,25 @@ async def cmd_set_stock_direct(
 ) -> None:
     if not message.from_user or not _is_admin(message.from_user.id, config):
         return
+    raw_parts = (message.text or "").split()
+    if len(raw_parts) >= 4 and raw_parts[1].lower() == "produto":
+        chave = raw_parts[2]
+        value = _parse_stock(raw_parts[3])
+        if value is None:
+            await message.reply("⚠️ Use <code>/estoque produto CHAVE 0</code> (desativa) ou <code>-1</code> (reativa).")
+            return
+        await db.set_owner_setting(f"{OFF_PREFIX}{chave}", "1" if value == 0 else "")
+        await message.reply(
+            f"{'⛔' if value == 0 else '✅'} Produto da loja <code>{html.escape(chave)}</code> "
+            f"{'desativado' if value == 0 else 'reativado'}."
+        )
+        return
     parts = (message.text or "").split(maxsplit=2)
     if len(parts) < 3:
         await message.reply(
             "Use: <code>/estoque 220 -1</code>\n"
-            "Use <code>-1</code> para ilimitado."
+            "Use <code>-1</code> para ilimitado.\n"
+            "Loja: <code>/estoque produto CHAVE 0|-1</code>"
         )
         return
     code = _resolve_product_code(parts[1])
@@ -413,6 +546,7 @@ async def cmd_setkey(
     passe: PasseApi,
     gateway: MercadoPagoGateway,
     support_ai: SquareCloudAI,
+    hublike_api: HublikeApi,
 ) -> None:
     if not message.from_user or not _is_admin(message.from_user.id, config):
         return
@@ -431,7 +565,9 @@ async def cmd_setkey(
             "<code>/setkey likesystem SUA_CHAVE</code>\n"
             "<code>/setkey mp ACCESS_TOKEN</code>\n"
             "<code>/setkey passe SUA_CHAVE</code>\n"
-            "<code>/setkey ia SUA_CHAVE</code>"
+            "<code>/setkey ia SUA_CHAVE</code>\n"
+            "<code>/setkey hublike URL</code>\n"
+            "<code>/setkey hublike_key CHAVE</code>"
         )
         return
 
@@ -447,6 +583,8 @@ async def cmd_setkey(
         "likesystem": "LIKESYSTEM_API_KEY",
         "ia": "SQUARECLOUD_AI_KEY",
         "ai": "SQUARECLOUD_AI_KEY",
+        "hublike": "HUBLIKE_URL",
+        "hublike_key": "HUBLIKE_KEY",
     }
     key = mapping.get(alias)
     if not key or not value:
@@ -468,6 +606,10 @@ async def cmd_setkey(
         likesystem_api._key = value
     elif key == "SQUARECLOUD_AI_KEY":
         support_ai._key = value
+    elif key == "HUBLIKE_URL":
+        hublike_api.base_url = value
+    elif key == "HUBLIKE_KEY":
+        hublike_api.api_key = value
 
     try:
         await message.delete()

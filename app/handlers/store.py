@@ -1074,7 +1074,7 @@ async def _checkout_details(
     if code == "likes2k":
         if rp.stock == 0:
             return None
-        return price, rp.title, "", 0
+        return price, rp.title, "", 0, "{}"
 
     if code in {"reseller_access", "bot_rental"}:
         if rp.stock == 0:

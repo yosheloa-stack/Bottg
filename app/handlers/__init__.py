@@ -13,11 +13,13 @@ from app.handlers import (
     common,
     extra_shop,
     fallback,
+    hublike,
     info,
     likes,
     owner_autolike,
     paid_autolike,
     payments,
+    produtos,
     store,
     support,
     vip,
@@ -66,9 +68,12 @@ def register_handlers(dp: Dispatcher) -> None:
     # Comandos administrativos por texto têm prioridade sobre estados de compra.
     dp.include_router(admin.router)
     dp.include_router(binance.router)
+    # Loja de produtos (kasane): diamantes, passe, ninja, itens, pacotes.
+    dp.include_router(produtos.router)
     # Presentes, diamantes, likes (envio único) e Snickers.
     dp.include_router(extra_shop.router)
     dp.include_router(likes.router)
+    dp.include_router(hublike.router)
     dp.include_router(info.router)
     dp.include_router(store.router)
     dp.include_router(vip.router)

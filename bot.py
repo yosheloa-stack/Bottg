@@ -40,6 +40,9 @@ from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import LikesApi
 from app.services.likesystem import LikeSystemApi
 from app.handlers.paid_autolike import deliver_likesystem_2k
+from app.services.hublike import HublikeApi
+from app.services.kasane_products import KasaneProductsApi
+from app.produtos_loja import sweep_interrupted_orders
 from app.services.passe import PasseApi
 from app.services.support_ai import SquareCloudAI
 from app.support_agent import SupportAgent
@@ -594,6 +597,7 @@ async def watch_likesystem_reserved(
 async def main() -> None:
     config = load_config()
     logger.info("AURORA_BUILD=MENU_V2_2026_10_16")
+    logger.info("BOTTG_PRODUTOS=kasane-loja-v1")
 
     bot = Bot(
         token=config.bot_token,
@@ -671,6 +675,21 @@ async def main() -> None:
         private_setting("LIKESYSTEM_API_KEY", config.likesystem_api_key),
     )
 
+    kasane_produtos = KasaneProductsApi(
+        private_setting("KASANE_URL", config.kasane_url),
+        private_setting("BOTTG_SERVICE_KEY", config.bottg_service_key),
+    )
+    if kasane_produtos.configured:
+        logger.info("Loja de produtos kasane configurada (%s).", kasane_produtos.base_url)
+    else:
+        logger.warning("Loja de produtos kasane sem BOTTG_SERVICE_KEY: Produtos indisponível.")
+
+    hublike_api = HublikeApi(
+        private_setting("HUBLIKE_URL", os.getenv("HUBLIKE_URL", "")),
+        enabled=private_setting("HUBLIKE_ENABLED") == "1",
+        api_key=private_setting("HUBLIKE_KEY", os.getenv("HUBLIKE_KEY", "")),
+    )
+
     # Likes Painel fica sem chamadas automáticas; /like usa apenas Auto System.
     passe = PasseApi(
         config.api_base_url,
@@ -709,10 +728,21 @@ async def main() -> None:
     dp["gateway"] = gateway
     dp["delivery"] = delivery
     dp["api_orders"] = delivery.api_orders
+    dp["hublike_api"] = hublike_api
+    dp["kasane_produtos"] = kasane_produtos
     dp["support_ai"] = support_ai
     dp["support_agent"] = support_agent
 
     register_handlers(dp)
+
+    # Pedidos da loja interrompidos por restart vão para análise do dono
+    # (o token não é guardado, então não dá para retomar sozinho).
+    try:
+        swept = await sweep_interrupted_orders(db, bot, config)
+        if swept:
+            logger.warning("Pedidos da loja em análise após restart: %s", swept)
+    except Exception:  # noqa: BLE001
+        logger.exception("Falha ao varrer pedidos da loja interrompidos")
 
     # Agendador do Auto Like 500 fica ativo mesmo antes da chave
     # ser configurada, para aceitar /setkey ffhub sem precisar reiniciar.
@@ -798,6 +828,7 @@ async def main() -> None:
                 BotCommand(command="like", description="Enviar likes pelo grupo"),
                 BotCommand(command="presentes", description="Enviar presentes Free Fire"),
                 BotCommand(command="diamantes", description="Comprar diamantes"),
+                BotCommand(command="loja", description="Loja de produtos"),
                 BotCommand(command="snickers", description="Comprar código Snickers"),
                 BotCommand(command="id", description="Mostrar meu ID do Telegram"),
                 BotCommand(command="suporte", description="Falar com o suporte"),
