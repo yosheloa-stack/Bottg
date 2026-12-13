@@ -26,7 +26,13 @@ from app.services.autolike import AutoLikeApi
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi
 from app.services.hublike import HublikeApi
-from app.produtos_loja import CAT_OFF_PREFIX, OFF_PREFIX, PRICE_PREFIX, price_cents_for
+from app.produtos_loja import (
+    CAT_OFF_PREFIX,
+    OFF_PREFIX,
+    PRICE_PREFIX,
+    price_cents_for,
+    set_dima_price,
+)
 from app.services.kasane_products import TIPOS, KasaneProductsApi, KasaneUnavailable
 from app.services.likes import LikesApi
 from app.services.likesystem import LikeSystemApi
@@ -284,12 +290,32 @@ async def cmd_set_price_direct(
         )
         return
     code = _resolve_product_code(parts[1])
-    if code not in config.products:
-        await message.reply("⚠️ Produto inválido.")
-        return
     value = _parse_price(parts[2])
     if value is None:
         await message.reply("⚠️ Preço inválido.")
+        return
+    if code.startswith("dima_"):
+        # Diamantes: um preço só, valendo na Loja de produtos e no menu
+        # antigo. Aceita também pacotes que só existem na loja (1001, 1276).
+        qty = int(code.split("_", 1)[1])
+        await set_dima_price(db, qty, value)
+        logger.info(
+            "ADMIN preço salvo | user=%s produto=%s valor=%s loja=dima:%s",
+            message.from_user.id if message.from_user else None,
+            code,
+            value,
+            qty,
+        )
+        await message.reply(
+            "✅ <b>PREÇO SALVO</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"📦 Produto: <b>{qty} Diamantes</b>\n"
+            f"💰 Novo preço: <b>R$ {format_price(value)}</b>\n"
+            "Já vale na Loja de produtos e no menu de diamantes."
+        )
+        return
+    if code not in config.products:
+        await message.reply("⚠️ Produto inválido.")
         return
     await _save_price(message, db, config, code, value)
 
@@ -323,8 +349,15 @@ async def _set_loja_price(
         )
         return
     chave, action = parts[2], parts[3].lower()
+    # Aceita dima_200 / dima200 como dima:200 (chave do catálogo da loja).
+    dima_match = re.fullmatch(r"dima[:_]?(\d+)", chave.lower())
+    if dima_match:
+        chave = f"dima:{dima_match.group(1)}"
     if action == "reset":
-        await db.set_owner_setting(f"{PRICE_PREFIX}{chave}", "")
+        if dima_match:
+            await set_dima_price(db, int(dima_match.group(1)), None)
+        else:
+            await db.set_owner_setting(f"{PRICE_PREFIX}{chave}", "")
         await message.reply(f"✅ Produto <code>{html.escape(chave)}</code> voltou ao preço padrão.")
         return
     if action in {"off", "on"}:
@@ -338,7 +371,10 @@ async def _set_loja_price(
     if value is None:
         await message.reply("⚠️ Preço inválido.")
         return
-    await db.set_owner_setting(f"{PRICE_PREFIX}{chave}", f"{value:.2f}")
+    if dima_match:
+        await set_dima_price(db, int(dima_match.group(1)), value)
+    else:
+        await db.set_owner_setting(f"{PRICE_PREFIX}{chave}", f"{value:.2f}")
     warn = ""
     try:
         products = await kasane_produtos.catalog(f"tg-{message.from_user.id}")

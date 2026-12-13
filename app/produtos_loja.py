@@ -113,6 +113,33 @@ async def product_disabled(db: Database, product: KasaneProduct) -> bool:
     return await db.get_owner_setting(f"{OFF_PREFIX}{product.chave}") == "1"
 
 
+def _cents_from(raw) -> int | None:
+    try:
+        value = Decimal(str(raw)).quantize(Decimal("0.01"))
+    except Exception:  # noqa: BLE001 - ajuste inválido cai no padrão
+        return None
+    if value <= 0:
+        return None
+    return int((value * 100).to_integral_value())
+
+
+async def set_dima_price(db: Database, quantidade: int, value) -> None:
+    """Grava o preço dos diamantes nos DOIS lugares (loja nova + menu antigo).
+
+    ``value`` Decimal/str = novo preço; None = reset (volta à fórmula).
+    Sem isso, ``/preco dima200 8,50`` mudava só o menu antigo (product_settings
+    ``dima_200``) e a Loja de produtos seguia na fórmula custo+40%.
+    """
+    qty = int(quantidade)
+    if value is None:
+        await db.set_owner_setting(f"{PRICE_PREFIX}dima:{qty}", "")
+        await db.set_price(f"dima_{qty}", "0.00")
+        return
+    text = f"{Decimal(str(value)).quantize(Decimal('0.01')):.2f}"
+    await db.set_owner_setting(f"{PRICE_PREFIX}dima:{qty}", text)
+    await db.set_price(f"dima_{qty}", text)
+
+
 async def price_cents_for(
     db: Database, product: KasaneProduct, user_id: int
 ) -> int | None:
@@ -120,14 +147,14 @@ async def price_cents_for(
     if not product.vendavel or await product_disabled(db, product):
         return None
     override = await db.get_owner_setting(f"{PRICE_PREFIX}{product.chave}")
-    cents: int | None = None
-    if override:
-        try:
-            value = Decimal(str(override)).quantize(Decimal("0.01"))
-            if value > 0:
-                cents = int((value * 100).to_integral_value())
-        except Exception:  # noqa: BLE001 - ajuste inválido cai no padrão
-            cents = None
+    cents = _cents_from(override) if override else None
+    if cents is None and product.tipo == "dima" and product.quantidade:
+        # Preço já salvo pelo comando antigo /preco dima<qtd> (menu FFHub):
+        # vale na loja também, sem o dono precisar refazer. Padrão antigo é
+        # 0.00, então preço > 0 aqui é ajuste explícito do dono.
+        legacy = await db.get_product_setting(f"dima_{int(product.quantidade)}")
+        if legacy:
+            cents = _cents_from(legacy.get("price"))
     if cents is None:
         cents = default_price_cents(product)
     if not cents or cents <= 0:

@@ -389,3 +389,32 @@ def test_menu_produtos_tem_loja():
     assert "kp:menu" in callbacks
     # nada do que já existia foi removido
     assert {"shop:auto220", "shop:likes2k", "shop:more"} <= callbacks
+
+
+# ---------- preço de diamantes: /preco antigo vale na loja ----------
+def test_preco_dima_antigo_vale_na_loja(tmp_path):
+    from app.produtos_loja import set_dima_price
+
+    db = make_db(tmp_path)
+    p = KasaneProduct(
+        chave="dima:200", tipo="dima", nome="200 diamantes", quantidade=200,
+        categoria="", subcategoria="", custo_centavos=700, divergente=False,
+    )
+    # sem ajuste: fórmula custo+40% ,90
+    assert asyncio.run(price_cents_for(db, p, USER)) == 990
+    # preço já salvo pelo /preco dima200 antigo (product_settings dima_200)
+    asyncio.run(db.set_price("dima_200", "8.50"))
+    assert asyncio.run(price_cents_for(db, p, USER)) == 850
+    # /preco novo grava nos dois lugares e a loja mostra na hora
+    asyncio.run(set_dima_price(db, 200, "9.00"))
+    assert asyncio.run(price_cents_for(db, p, USER)) == 900
+    legacy = asyncio.run(db.get_product_setting("dima_200"))
+    assert legacy["price"] == "9.00"
+    assert asyncio.run(db.get_owner_setting("KASANE_PROD_PRICE_dima:200")) == "9.00"
+    # persiste após restart (reabre o mesmo banco)
+    db2 = Database(str(tmp_path / "bot.db"))
+    asyncio.run(db2.connect())
+    assert asyncio.run(price_cents_for(db2, p, USER)) == 900
+    # reset volta à fórmula nos dois lugares
+    asyncio.run(set_dima_price(db, 200, None))
+    assert asyncio.run(price_cents_for(db, p, USER)) == 990
