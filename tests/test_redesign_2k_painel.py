@@ -345,3 +345,19 @@ def test_painel_so_dono(tmp_path):
     query = FakeQuery("own:precos", user_id=USER)
     asyncio.run(owner_panel.cb_precos(query, config, db))
     assert query.edited == []  # cliente não abre o painel
+
+
+def test_2k_parcial_devolve_proporcional(tmp_path):
+    db = make_db(tmp_path)
+    order = make_2k_order(db, amount="14.00")
+    api = FakeLikeSystem(LikeSystemResult(
+        ok=False, status=200, error="limite atingido",
+        data={"likes_sent": 1000, "parcial": True, "envios": 3},
+    ))
+    with pytest.raises(Like2kFailure) as exc:
+        asyncio.run(deliver_likesystem_2k(FakeBot(), db, api, order))
+    assert exc.value.kind == "refunded"
+    assert "+1.000" in exc.value.client_text
+    assert "R$ 7,00" in exc.value.client_text
+    assert asyncio.run(db.get_order(order["id"]))["status"] == "partial"
+    assert asyncio.run(db.get_balance_cents(USER)) == 700

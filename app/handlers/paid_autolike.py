@@ -388,7 +388,7 @@ async def deliver_likesystem_2k(
     order: dict,
     config=None,
 ) -> str:
-    """Envia 2.000 likes uma única vez e retorna o comprovante.
+    """Envia 2.000 likes (500 por envio, em fila) e retorna o comprovante.
 
     Idempotente: a transição paid/reserved -> sending é atômica, então
     toque duplo, watcher e clique simultâneos nunca enviam duas vezes.
@@ -439,6 +439,45 @@ async def deliver_likesystem_2k(
         )
         amount = Decimal(str(order.get("amount") or 0)).quantize(Decimal("0.01"))
         if _failure_is_definite(result):
+            # Parcial confirmado (ex.: 1.000 de 2.000 e o painel travou):
+            # devolve só a parte que faltou, proporcional aos likes.
+            entregues = 0
+            if isinstance(result.data, dict):
+                try:
+                    entregues = max(0, min(2000, int(
+                        result.data.get("likes_sent") or 0)))
+                except (TypeError, ValueError):
+                    entregues = 0
+            if entregues > 0:
+                faltam = 2000 - entregues
+                refund = (amount * Decimal(faltam) / Decimal(2000)).quantize(
+                    Decimal("0.01"))
+                cents = int((refund * 100).to_integral_value())
+                new_balance = await db.credit_wallet(
+                    int(order["user_id"]),
+                    cents,
+                    order_id=order_id,
+                    description=(
+                        f"Estorno parcial do pedido #{order_id} "
+                        f"({entregues} de 2000 Likes entregues)"
+                    ),
+                )
+                await db.update_order_status(order_id, "partial", detail)
+                await db.decrement_stock(order["product_code"])
+                fmt = lambda v: f"{int(v):,}".replace(",", ".")  # noqa: E731
+                raise Like2kFailure(
+                    "refunded",
+                    "<b>Entrega parcial — 2000 LIKES</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Pedido: <code>#{order_id}</code>\n"
+                    f"ID: <code>{uid}</code>\n"
+                    f"Likes entregues: <b>+{fmt(entregues)}</b>\n\n"
+                    "Não foi possível completar os 2.000 agora. "
+                    f"O valor proporcional aos {fmt(faltam)} likes que "
+                    f"faltaram, <b>R$ {format_price(refund)}</b>, foi "
+                    "devolvido ao seu saldo no bot.\n"
+                    f"Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>",
+                )
             cents = int((amount * 100).to_integral_value())
             new_balance = await db.credit_wallet(
                 int(order["user_id"]),

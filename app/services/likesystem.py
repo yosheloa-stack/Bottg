@@ -9,8 +9,9 @@ devolve a página de login em vez do JSON.
 Regras herdadas da kasane:
 - sessão vencida se disfarça de HTTP 200 com a página de login dentro;
 - reentrar no máximo uma vez por chamada (senha errada não vira tempestade);
-- teto de 2000 por envio; ``real_likes_sent`` é o número que o painel
-  confirma, não o pedido;
+- o painel entrega 500 por envio (correção do Yosh): fechar 2.000 é
+  repetir envios de 500 em fila até somar 2.000 confirmados;
+  ``real_likes_sent`` é o número que o painel confirma, não o pedido;
 - cookie de sessão e senha são credencial: nunca vão para log.
 - envios em fila serial: uma sessão só, um envio por vez.
 """
@@ -33,6 +34,9 @@ BASE_PADRAO = "https://likesystem.squareweb.app"
 # relógio — o erro mais caro que a kasane já teve nesse fluxo.
 TIMEOUT_S = max(20.0, float(os.getenv("LS_TIMEOUT_MS", "120000") or 120000) / 1000)
 MAX_LIKES = max(1, int(os.getenv("LS_MAX", "2000") or 2000))
+# O painel entrega 500 por envio, não 2.000 de uma vez: o total fecha
+# repetindo envios deste tamanho até confirmar o total pedido.
+CHUNK_LIKES = max(1, int(os.getenv("LS_CHUNK", "500") or 500))
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/125.0 Safari/537.36"
@@ -230,14 +234,17 @@ class LikeSystemScarpe:
 
     # ── perfil (conferir sem gastar) ──────────────────────────────────
     async def player_info(self, uid: str, region: str = "BR") -> LikeSystemResult:
+        async with self._fila:
+            return await self._player_info_once(uid, region)
+
+    async def _player_info_once(self, uid: str, region: str = "BR") -> LikeSystemResult:
         alvo = re.sub(r"\D", "", str(uid or ""))
         if not re.fullmatch(r"\d{5,20}", alvo):
             return LikeSystemResult(ok=False, status=400, error="ID inválido")
-        async with self._fila:
-            falha, r = await self._com_sessao(lambda: self._chama(
-                "/user/check_player", metodo="POST", ajax=True,
-                form={"uid": alvo, "region": (region or "BR").upper()},
-            ))
+        falha, r = await self._com_sessao(lambda: self._chama(
+            "/user/check_player", metodo="POST", ajax=True,
+            form={"uid": alvo, "region": (region or "BR").upper()},
+        ))
         if falha is not None:
             return falha
         status, texto, _loc, corpo = r
@@ -254,26 +261,117 @@ class LikeSystemScarpe:
             )
         return LikeSystemResult(ok=True, status=200, data={"basicInfo": basic})
 
-    # ── envio 2K ──────────────────────────────────────────────────────
+    # ── envio 2K: 500 por vez até fechar o total ─────────────────────
     async def send_likes(
         self, uid: str, *, amount: int = 2000, region: str = "BR",
     ) -> LikeSystemResult:
+        """Entrega ``amount`` repetindo envios de 500 confirmados.
+
+        O painel entrega 500 por envio: pedir 2.000 de uma vez entrega
+        só 500. Então repete em fila serial (lock segurado a sequência
+        inteira, ninguém intercala na sessão) até somar o total
+        confirmado pelo painel (``real_likes_sent``) ou, sem esse
+        número, pelo delta do contador do perfil. Bloqueio/recusa no
+        meio para na hora e devolve o parcial já entregue em
+        ``data["likes_sent"]`` com ``data["parcial"]=True`` — quem
+        chama decide a devolução proporcional. Incerto no meio também
+        para: nunca reenvia por cima de um envio não confirmado.
+        """
         alvo = re.sub(r"\D", "", str(uid or ""))
         if not re.fullmatch(r"\d{5,20}", alvo):
             return LikeSystemResult(ok=False, status=400, error="ID inválido")
-        pedido = min(MAX_LIKES, max(1, int(amount or MAX_LIKES)))
-        # Fila serial: sessão compartilhada, um envio por vez.
+        total = min(MAX_LIKES, max(1, int(amount or MAX_LIKES)))
         async with self._fila:
-            falha, r = await self._com_sessao(lambda: self._chama(
-                "/user/send_likes", metodo="POST", ajax=True,
-                form={
-                    "target_id": alvo,
-                    "amount": str(pedido),
-                    # Vai junto mesmo sem campo na tela: campo a mais é
-                    # ignorado, campo a menos vira recusa sem causa visível.
-                    "region": (region or "BR").upper(),
-                },
-            ))
+            return await self._send_total(alvo, total, region)
+
+    async def _likes_perfil(self, alvo: str, region: str) -> int | None:
+        r = await self._player_info_once(alvo, region)
+        if r.ok and isinstance(r.data, dict):
+            return _num((r.data.get("basicInfo") or {}).get("liked"))
+        return None
+
+    async def _send_total(
+        self, alvo: str, total: int, region: str,
+    ) -> LikeSystemResult:
+        entregues = 0
+        envios = 0
+        zeros = 0
+        ultimo: LikeSystemResult | None = None
+        # Teto de tentativas: o esperado é total/500; folga pra envio
+        # que confirma menos que o pedido, sem laço infinito.
+        max_envios = (total + CHUNK_LIKES - 1) // CHUNK_LIKES + 4
+        # Contador antes, só pra medir delta se o painel não confirmar
+        # número em algum envio. Falhar aqui não impede o envio.
+        contador = await self._likes_perfil(alvo, region)
+        while entregues < total and envios < max_envios:
+            pedido = min(CHUNK_LIKES, total - entregues)
+            r = await self._send_once(alvo, pedido, region)
+            envios += 1
+            ultimo = r
+            if not r.ok:
+                data = dict(r.data or {})
+                data.update({
+                    "pedido": total, "likes_sent": entregues,
+                    "envios": envios, "parcial": entregues > 0,
+                })
+                logger.warning(
+                    "Scarpe 2K parou | entregues=%s/%s envios=%s erro=%s",
+                    entregues, total, envios, r.error,
+                )
+                return LikeSystemResult(
+                    ok=False, status=r.status, data=data, error=r.error,
+                    nao_configurado=r.nao_configurado,
+                    credencial=r.credencial, incerto=r.incerto,
+                )
+            confirmados = _num((r.data or {}).get("likes_sent"))
+            if confirmados is None:
+                depois = await self._likes_perfil(alvo, region)
+                if depois is not None and contador is not None:
+                    confirmados = max(0, depois - contador)
+                if depois is not None:
+                    contador = depois
+            if confirmados is None:
+                # Painel disse sucesso mas não confirmou quanto entrou
+                # e o perfil não mediu: não repete por cima.
+                return LikeSystemResult(
+                    ok=False, status=200, incerto=True,
+                    data={"pedido": total, "likes_sent": entregues,
+                          "envios": envios, "parcial": entregues > 0},
+                    error="O painel não confirmou quantos likes entraram.",
+                )
+            if contador is not None:
+                contador += confirmados
+            entregues += confirmados
+            zeros = zeros + 1 if confirmados == 0 else 0
+            if zeros >= 2:
+                break
+        data = dict((ultimo.data if ultimo else {}) or {})
+        data.update({"pedido": total, "likes_sent": entregues,
+                     "envios": envios})
+        if entregues >= total:
+            logger.info("Scarpe 2K completo | entregues=%s envios=%s",
+                        entregues, envios)
+            return LikeSystemResult(ok=True, status=200, data=data)
+        data["parcial"] = entregues > 0
+        return LikeSystemResult(
+            ok=False, status=200, data=data,
+            error=(f"O painel entregou {entregues} de {total} likes "
+                   "e parou de confirmar envios."),
+        )
+
+    async def _send_once(
+        self, alvo: str, pedido: int, region: str = "BR",
+    ) -> LikeSystemResult:
+        falha, r = await self._com_sessao(lambda: self._chama(
+            "/user/send_likes", metodo="POST", ajax=True,
+            form={
+                "target_id": alvo,
+                "amount": str(pedido),
+                # Vai junto mesmo sem campo na tela: campo a mais é
+                # ignorado, campo a menos vira recusa sem causa visível.
+                "region": (region or "BR").upper(),
+            },
+        ))
         if falha is not None:
             return falha
         status, texto, _loc, corpo = r
@@ -298,7 +396,7 @@ class LikeSystemScarpe:
             data["report_url"] = corpo["report_url"]
         if corpo.get("player_nickname"):
             data["player_nickname"] = corpo["player_nickname"]
-        logger.info("Scarpe 2K enviado | pedido=%s confirmados=%s",
+        logger.info("Scarpe envio | pedido=%s confirmados=%s",
                     pedido, enviados)
         return LikeSystemResult(ok=True, status=200, data=data, error=None)
 

@@ -543,6 +543,7 @@ ORDER_STATUS_LABELS = {
     "awaiting_id": "Pago, aguardando seu ID",
     "active": "Ativo",
     "delivered": "Entregue",
+    "partial": "Entregue parcialmente, diferença devolvida",
     "failed": "Não concluído",
     "expired": "Expirado",
     "sending": "Enviando",

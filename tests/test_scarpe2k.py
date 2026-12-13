@@ -125,3 +125,62 @@ def test_sessao_vencida_reentra_uma_vez():
     assert r.ok
     logins = [c for c in painel.calls if c == ("POST", "/login")]
     assert len(logins) == 2  # entrada inicial + uma reentrada
+
+
+class PainelSequencia(PainelFake):
+    """Respostas de send_likes em sequência; registra amount pedido."""
+
+    def __init__(self, respostas):
+        super().__init__()
+        self.respostas = list(respostas)
+        self.amounts: list[int] = []
+
+    async def __call__(self, metodo, caminho, form, ajax, cookies):
+        if caminho == "/user/send_likes":
+            self.calls.append((metodo, caminho))
+            self.amounts.append(int(form["amount"]))
+            status, corpo = self.respostas.pop(0)
+            texto = corpo if isinstance(corpo, str) else json.dumps(corpo)
+            return status, texto, None, []
+        return await super().__call__(metodo, caminho, form, ajax, cookies)
+
+
+def _ok500():
+    return 200, {"success": True, "real_likes_sent": 500}
+
+
+def test_2k_fecha_em_quatro_envios_de_500():
+    painel = PainelSequencia([_ok500(), _ok500(), _ok500(), _ok500()])
+    r = asyncio.run(cliente(painel).send_likes("123456789", amount=2000))
+    assert r.ok and r.data["likes_sent"] == 2000 and r.data["envios"] == 4
+    assert painel.amounts == [500, 500, 500, 500]
+
+
+def test_2k_bloqueio_no_meio_devolve_parcial():
+    painel = PainelSequencia([
+        _ok500(), _ok500(),
+        (200, {"success": False, "message": "limite atingido"}),
+    ])
+    r = asyncio.run(cliente(painel).send_likes("123456789", amount=2000))
+    assert not r.ok and not r.incerto
+    assert r.data["likes_sent"] == 1000 and r.data["parcial"] is True
+    assert painel.amounts == [500, 500, 500]  # parou no bloqueio
+
+
+def test_2k_incerto_no_meio_para_sem_reenviar():
+    painel = PainelSequencia([_ok500(), (524, "<html>timeout</html>")])
+    r = asyncio.run(cliente(painel).send_likes("123456789", amount=2000))
+    assert not r.ok and r.incerto
+    assert r.data["likes_sent"] == 500 and r.data["parcial"] is True
+    assert len(painel.amounts) == 2
+
+
+def test_2k_confirmando_menos_repete_ate_fechar():
+    painel = PainelSequencia([
+        (200, {"success": True, "real_likes_sent": 480}),
+        _ok500(), _ok500(), _ok500(),
+        (200, {"success": True, "real_likes_sent": 20}),
+    ])
+    r = asyncio.run(cliente(painel).send_likes("123456789", amount=2000))
+    assert r.ok and r.data["likes_sent"] == 2000
+    assert painel.amounts == [500, 500, 500, 500, 20]
