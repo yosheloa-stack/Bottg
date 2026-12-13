@@ -27,7 +27,7 @@ TELEGRAM_LIMIT = 4000
 def _support_chat_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Encerrar atendimento", callback_data="support:end")],
+            [InlineKeyboardButton(text="Encerrar atendimento", callback_data="support:end")],
         ]
     )
 
@@ -35,24 +35,24 @@ def _support_chat_menu() -> InlineKeyboardMarkup:
 def _intro(agent: SupportAgent, user_id: int) -> str:
     if agent.is_admin(user_id):
         return (
-            "🤖 <b>Suporte IA (modo dono)</b>\n"
+            "<b>Suporte IA (modo dono)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Pergunte sobre qualquer pedido, nº de pagamento, ID do Telegram, "
-            "UID do Free Fire ou falhas recentes.\n\n"
+            "ID do Free Fire ou falhas recentes.\n\n"
             "Ex.: <i>o que aconteceu com o pedido #120?</i>"
         )
     return (
-        "🤖 <b>Suporte</b>\n"
+        "<b>Suporte</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Oi! Sou a atendente virtual. Me conta o que aconteceu com seu pedido "
         "ou pagamento (se tiver, mande o nº do pedido #).\n\n"
-        "Escreva sua mensagem aqui embaixo 👇"
+        "Escreva sua mensagem aqui embaixo "
     )
 
 
 def _human_support_text(config: Config) -> str:
     return (
-        "🆘 <b>Suporte</b>\n"
+        "<b>Suporte</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Precisa de ajuda com um pedido ou pagamento?\n"
         f"Fale com nossa equipe: {config.support_username}\n\n"
@@ -60,8 +60,57 @@ def _human_support_text(config: Config) -> str:
     )
 
 
+
+HELP_TEXT = (
+    "<b>AJUDA E SUPORTE</b>\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "<b>Como comprar</b>\n"
+    "1. Toque em <b>Comprar</b> e escolha o produto (o preço está no botão).\n"
+    "2. Confira produto, valor e seu saldo na tela de confirmação.\n"
+    "3. Pague com <b>Pix</b> ou com o <b>saldo</b> do bot.\n"
+    "4. Se o bot pedir, envie o <b>ID</b> da conta (só números) ou o "
+    "<b>token</b> — a tela explica qual dos dois, antes de pedir.\n"
+    "5. A entrega é automática e o comprovante chega aqui.\n\n"
+    "<b>Saldo</b>\n"
+    "Em <b>Meu saldo</b> você adiciona saldo via Pix e usa nas compras "
+    "sem gerar um Pix novo a cada pedido.\n\n"
+    "<b>Pedidos</b>\n"
+    "Em <b>Meus pedidos</b> você acompanha o status de cada compra. "
+    "Guarde o número do pedido (#) para falar com o suporte.\n\n"
+    "<b>Algo deu errado?</b>\n"
+    "Se uma entrega falhar, o valor volta para o seu saldo ou o pedido "
+    "fica em análise pela equipe — você é avisado aqui."
+)
+
+
+def _help_menu() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Falar com o suporte", callback_data="support:chat")],
+            [
+                InlineKeyboardButton(text="Meus pedidos", callback_data="menu:orders"),
+                InlineKeyboardButton(text="Comprar", callback_data="menu:products"),
+            ],
+            [InlineKeyboardButton(text="‹ Menu", callback_data="nav:v2:home")],
+        ]
+    )
+
 @router.callback_query(F.data == "menu:support")
 async def cb_support(
+    query: CallbackQuery,
+    state: FSMContext,
+    config: Config,
+    support_agent: SupportAgent,
+) -> None:
+    try:
+        await query.answer()
+    except Exception:  # noqa: BLE001
+        pass
+    await edit_screen(query, HELP_TEXT, _help_menu())
+
+
+@router.callback_query(F.data == "support:chat")
+async def cb_support_chat(
     query: CallbackQuery,
     state: FSMContext,
     config: Config,
@@ -106,7 +155,7 @@ async def cb_support_end(query: CallbackQuery, state: FSMContext) -> None:
     except Exception:  # noqa: BLE001
         pass
     await query.message.answer(
-        "✅ Atendimento encerrado. Se precisar, é só tocar em 🆘 Suporte de novo.",
+        "Atendimento encerrado. Se precisar, é só tocar em Suporte de novo.",
         reply_markup=back_home(),
     )
 
@@ -127,7 +176,7 @@ async def support_message(
 
     data = await state.get_data()
     if data.get("support_busy"):
-        await message.answer("⏳ Ainda estou analisando sua mensagem anterior, só um instante.")
+        await message.answer("Ainda estou analisando sua mensagem anterior, só um instante.")
         return
     await state.update_data(support_busy=True)
     try:
@@ -140,7 +189,7 @@ async def support_message(
     except Exception:  # noqa: BLE001
         logger.exception("Erro no atendimento IA user=%s", message.from_user.id)
         await state.update_data(support_busy=False)
-        await message.answer("⚠️ Tive um problema para responder agora. Tente de novo em instantes.")
+        await message.answer("Tive um problema para responder agora. Tente de novo em instantes.")
         return
 
     await state.update_data(support_history=history, support_busy=False)

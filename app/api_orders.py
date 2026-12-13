@@ -2,7 +2,7 @@
 
 Regras importantes:
 - Nenhuma mensagem para o cliente cita provedor, dono, URL ou detalhes da API.
-  Os erros passam por ``public_error`` (mensagens formais e genéricas).
+ Os erros passam por ``public_error`` (mensagens formais e genéricas).
 - Transições de status são atômicas para nunca comprar duas vezes o mesmo pedido.
 - Falha com garantia de que nada foi processado: valor volta ao saldo do bot.
 - Falha sem confirmação (timeout/502): pedido vai para análise e os donos são avisados.
@@ -62,23 +62,23 @@ def diamond_status_button(order_id: int) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🔄 Consultar andamento",
+                    text="Consultar andamento",
                     callback_data=f"xs:dst:{int(order_id)}",
                 )
             ],
-            [InlineKeyboardButton(text="⬅️ Menu", callback_data="nav:v2:home")],
+            [InlineKeyboardButton(text="Menu", callback_data="nav:v2:home")],
         ]
     )
 
 
 def token_prompt(title: str, extra: str = "") -> str:
     return (
-        "✅ <b>Pagamento confirmado!</b>\n\n"
-        f"📦 Produto: <b>{title}</b>\n"
+        "<b>Pagamento confirmado!</b>\n\n"
+        f"Produto: <b>{title}</b>\n"
         f"{extra}"
         "\nAgora envie aqui o seu <b>token Rewards</b> (somente o token, "
         "em uma única mensagem).\n\n"
-        "🔒 O token é usado apenas para concluir este pedido."
+        "O token é usado apenas para concluir este pedido."
     )
 
 
@@ -102,7 +102,7 @@ class ApiOrders:
         product = self.config.products.get(order.get("product_code") or "")
         meta = order_meta(order)
         if order.get("product_code") == "gift" and meta.get("gift_name"):
-            return f"🎁 {html.escape(str(meta['gift_name']))}"
+            return f"{html.escape(str(meta['gift_name']))}"
         return product.title if product else str(order.get("product_code"))
 
     async def _send(self, user_id: int, text: str, markup=None) -> None:
@@ -115,7 +115,7 @@ class ApiOrders:
 
     async def alert_admins(self, order: dict, title: str, detail: str) -> None:
         text = (
-            f"🚨 <b>{title}</b>\n"
+            f"<b>{title}</b>\n"
             f"Pedido: <code>#{order['id']}</code>\n"
             f"Cliente: <code>{order['user_id']}</code>\n"
             f"Produto: {self._title(order)}\n"
@@ -156,13 +156,13 @@ class ApiOrders:
             balance = await self.refund_to_wallet(order, detail)
             await self._send(
                 order["user_id"],
-                "⚠️ <b>Não foi possível concluir o seu pedido.</b>\n"
+                "<b>Não foi possível concluir o seu pedido.</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                f"📄 Pedido: <code>#{order['id']}</code>\n"
-                f"ℹ️ {reason}\n\n"
-                f"💰 O valor de <b>R$ {format_price(Decimal(str(order['amount'])))}</b> "
+                f"Pedido: <code>#{order['id']}</code>\n"
+                f"{reason}\n\n"
+                f"O valor de <b>R$ {format_price(Decimal(str(order['amount'])))}</b> "
                 "foi devolvido ao seu saldo no bot.\n"
-                f"👛 Saldo atual: <b>R$ {format_price(balance)}</b>",
+                f"Saldo atual: <b>R$ {format_price(balance)}</b>",
             )
             if failure_kind(result) == "config":
                 await self.alert_admins(
@@ -173,10 +173,10 @@ class ApiOrders:
         await self.db.update_order_status(int(order["id"]), "review", detail)
         await self._send(
             order["user_id"],
-            "⏳ <b>Pedido em análise</b>\n"
+            "<b>Pedido em análise</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"📄 Pedido: <code>#{order['id']}</code>\n"
-            f"ℹ️ {reason}\n\n"
+            f"Pedido: <code>#{order['id']}</code>\n"
+            f"{reason}\n\n"
             "Nossa equipe vai verificar e retornar o mais rápido possível.",
         )
         await self.alert_admins(order, "Pedido precisa de análise", detail)
@@ -197,7 +197,7 @@ class ApiOrders:
         uid = str(order.get("game_id") or "")
         if not gift_id or not uid:
             fake = FFHubResult(ok=False, status=404, data={}, error="dados do pedido ausentes")
-            await self.handle_failure(order, fake, field="UID")
+            await self.handle_failure(order, fake, field="ID")
             return False
 
         result = await self.api.buy_gift(gift_id, uid)
@@ -205,7 +205,7 @@ class ApiOrders:
             logger.warning(
                 "Presente falhou pedido=%s %s", order_id, admin_error(result)
             )
-            await self.handle_failure(order, result, field="UID")
+            await self.handle_failure(order, result, field="ID")
             return False
 
         data = result.data if isinstance(result.data, dict) else {}
@@ -213,17 +213,17 @@ class ApiOrders:
         await self.db.update_order_status(order_id, "delivered", json.dumps(data)[:2000])
         await self.db.decrement_stock("gift")
         status_line = (
-            "✅ Entrega confirmada."
+            "Entrega confirmada."
             if confirmed in (None, True, "true", 1)
-            else "⏳ Envio realizado; a confirmação pode levar alguns minutos."
+            else "Envio realizado; a confirmação pode levar alguns minutos."
         )
         await self._send(
             order["user_id"],
-            "🎁 <b>PRESENTE ENVIADO</b>\n"
+            "<b>PRESENTE ENVIADO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 Item: <b>{html.escape(str(meta.get('gift_name') or 'Presente'))}</b>\n"
-            f"🆔 UID: <code>{html.escape(uid)}</code>\n"
-            f"📄 Pedido: <code>#{order_id}</code>\n\n"
+            f"Item: <b>{html.escape(str(meta.get('gift_name') or 'Presente'))}</b>\n"
+            f"ID: <code>{html.escape(uid)}</code>\n"
+            f"Pedido: <code>#{order_id}</code>\n\n"
             f"{status_line}",
         )
         return True
@@ -238,7 +238,7 @@ class ApiOrders:
         product = self.config.products.get(order["product_code"])
         extra = ""
         if product and product.delivery == "api_diamonds":
-            extra = "💎 A entrega dos diamantes é feita pela equipe após o registro.\n"
+            extra = "A entrega dos diamantes é feita pela equipe após o registro.\n"
         await self._send(
             order["user_id"],
             token_prompt(product.title if product else "Produto", extra),
@@ -250,17 +250,17 @@ class ApiOrders:
         order_id = int(order["id"])
         product = self.config.products.get(order["product_code"])
         if not product or product.delivery not in TOKEN_DELIVERIES:
-            return "⚠️ Não consegui localizar o produto deste pedido. Fale com o suporte."
+            return "Não consegui localizar o produto deste pedido. Fale com o suporte."
 
         token = (token or "").strip()
         if not valid_token(token):
             return (
-                "⚠️ <b>Token inválido.</b>\n"
+                "<b>Token inválido.</b>\n"
                 "Envie somente o token Rewards, sem espaços, em uma única mensagem."
             )
 
         if not await self.db.transition_order_status(order_id, "awaiting_id", "sending"):
-            return "⏳ Este pedido já está sendo processado."
+            return "Este pedido já está sendo processado."
 
         if product.delivery == "api_diamonds":
             qty = str(product.code.split("_", 1)[1])
@@ -275,8 +275,8 @@ class ApiOrders:
             if failure_kind(result) == "invalid":
                 await self.db.update_order_status(order_id, "awaiting_id", admin_error(result))
                 return (
-                    "⚠️ <b>Não foi possível usar este token.</b>\n\n"
-                    f"ℹ️ {public_error(result, field='token')}\n\n"
+                    "<b>Não foi possível usar este token.</b>\n\n"
+                    f"{public_error(result, field='token')}\n\n"
                     "Envie um novo token Rewards para concluir o pedido "
                     f"<code>#{order_id}</code>."
                 )
@@ -289,10 +289,10 @@ class ApiOrders:
             await self.db.update_order_status(order_id, "delivered", json.dumps(data)[:2000])
             await self.db.decrement_stock(product.code)
             return (
-                "🍫 <b>SNICKERS RESGATADO</b>\n"
+                "<b>SNICKERS RESGATADO</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                f"📄 Pedido: <code>#{order_id}</code>\n\n"
-                "✅ Resgate concluído com sucesso."
+                f"Pedido: <code>#{order_id}</code>\n\n"
+                "Resgate concluído com sucesso."
             )
 
         remote_id = str(data.get("order_id") or "").strip()
@@ -307,11 +307,11 @@ class ApiOrders:
                 fresh, "Diamantes registrados sem número de acompanhamento", admin_error(result)
             )
         return (
-            "💎 <b>PEDIDO DE DIAMANTES REGISTRADO</b>\n"
+            "<b>PEDIDO DE DIAMANTES REGISTRADO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 Pacote: <b>{product.title}</b>\n"
-            f"📄 Pedido: <code>#{order_id}</code>\n"
-            "📌 Status: <b>Aguardando entrega</b>\n\n"
+            f"Pacote: <b>{product.title}</b>\n"
+            f"Pedido: <code>#{order_id}</code>\n"
+            "Status: <b>Aguardando entrega</b>\n\n"
             "Você será avisado aqui assim que os diamantes forem entregues."
         )
 
@@ -338,16 +338,16 @@ class ApiOrders:
                 if notify:
                     nick = pedido.get("nick")
                     nick_line = (
-                        f"👤 Jogador: <b>{html.escape(str(nick))}</b>\n" if nick else ""
+                        f"Jogador: <b>{html.escape(str(nick))}</b>\n" if nick else ""
                     )
                     await self._send(
                         order["user_id"],
-                        "💎 <b>DIAMANTES ENTREGUES!</b>\n"
+                        "<b>DIAMANTES ENTREGUES!</b>\n"
                         "━━━━━━━━━━━━━━━━━━━━\n"
-                        f"📦 Pacote: <b>{self._title(order)}</b>\n"
+                        f"Pacote: <b>{self._title(order)}</b>\n"
                         f"{nick_line}"
-                        f"📄 Pedido: <code>#{order_id}</code>\n\n"
-                        "✅ Confira sua conta no jogo.",
+                        f"Pedido: <code>#{order_id}</code>\n\n"
+                        "Confira sua conta no jogo.",
                     )
             return "delivered"
 
@@ -357,13 +357,13 @@ class ApiOrders:
                 if notify:
                     await self._send(
                         order["user_id"],
-                        "⚠️ <b>Pedido de diamantes não concluído</b>\n"
+                        "<b>Pedido de diamantes não concluído</b>\n"
                         "━━━━━━━━━━━━━━━━━━━━\n"
-                        f"📄 Pedido: <code>#{order_id}</code>\n"
+                        f"Pedido: <code>#{order_id}</code>\n"
                         "Não foi possível concluir a entrega deste pedido.\n\n"
-                        f"💰 O valor de <b>R$ {format_price(Decimal(str(order['amount'])))}</b> "
+                        f"O valor de <b>R$ {format_price(Decimal(str(order['amount'])))}</b> "
                         "foi devolvido ao seu saldo no bot.\n"
-                        f"👛 Saldo atual: <b>R$ {format_price(balance)}</b>",
+                        f"Saldo atual: <b>R$ {format_price(balance)}</b>",
                     )
             return "refunded"
 

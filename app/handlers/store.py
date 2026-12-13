@@ -61,6 +61,11 @@ router = Router(name="store")
 
 AUTOLIKE_CODES = {"autolike220", "autolike500"}
 
+# Toque duplo no checkout não cria dois pedidos/cobranças.
+import asyncio as _asyncio
+
+_checkout_locks: dict[int, _asyncio.Lock] = {}
+
 
 def _money(value: Decimal) -> Decimal:
     return Decimal(value).quantize(Decimal("0.01"))
@@ -95,7 +100,7 @@ async def _customer_callback_error(
     )
     try:
         await query.message.answer(
-            "⚠️ <b>Não consegui abrir essa opção agora.</b>\n\n"
+            "<b>Não consegui abrir essa opção agora.</b>\n\n"
             "Tente novamente pelo <code>/start</code>. "
             "Se continuar, avise o suporte."
         )
@@ -138,7 +143,7 @@ async def _show_autolike_category(
 ) -> None:
     rp = await resolve_product(config, db, code)
     if not rp:
-        await query.message.answer("⚠️ Produto não encontrado.")
+        await query.message.answer("Produto não encontrado.")
         return
 
     unit_price, is_reseller, discount = await _effective_price(
@@ -148,7 +153,7 @@ async def _show_autolike_category(
     if not rp.service_ready:
         await edit_screen(
             query,
-            "⚠️ <b>Serviço temporariamente indisponível.</b>\n\n"
+            "<b>Serviço temporariamente indisponível.</b>\n\n"
             "A integração necessária ainda não está configurada.",
             back_home(),
         )
@@ -157,7 +162,7 @@ async def _show_autolike_category(
     if unit_price <= 0:
         await edit_screen(
             query,
-            "⚠️ <b>Preço ainda não configurado.</b>\n\n"
+            "<b>Preço ainda não configurado.</b>\n\n"
             "Esse serviço será liberado em breve.",
             back_home(),
         )
@@ -168,16 +173,16 @@ async def _show_autolike_category(
         return
 
     if code == "autolike220":
-        title = "❤️ <b>AUTO LIKE 220</b>"
+        title = "<b>AUTO LIKE 220</b>"
         rate = "<b>220 likes por dia</b>"
         provider_text = "Envio diário automático às <b>04:10</b>."
     else:
-        title = "💎 <b>AUTO LIKE 500</b>"
+        title = "<b>AUTO LIKE 500</b>"
         rate = "<b>aproximadamente 500 a 1.000 likes por dia</b>"
         provider_text = "Envio diário automático às <b>04:10</b>."
 
     reseller_line = (
-        f"\n🤝 Revendedor: <b>{discount}% de desconto aplicado</b>"
+        f"\nRevendedor: <b>{discount}% de desconto aplicado</b>"
         if is_reseller and discount > 0
         else ""
     )
@@ -188,10 +193,10 @@ async def _show_autolike_category(
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"Você recebe {rate} durante o período escolhido.\n"
         f"{provider_text}\n\n"
-        "📆 Escolha entre <b>1 e 90 dias</b>.\n"
+        "Escolha entre <b>1 e 90 dias</b>.\n"
         "Você pode usar os atalhos abaixo ou escolher qualquer número, "
         "como 33, 46 ou 73 dias.\n\n"
-        f"💰 Valor por dia: <b>R$ {format_price(unit_price)}</b>"
+        f"Valor por dia: <b>R$ {format_price(unit_price)}</b>"
         f"{reseller_line}\n\n"
         "O total é calculado automaticamente antes de gerar o PIX.",
         autolike_days_menu(code),
@@ -219,17 +224,17 @@ async def _show_dynamic_confirmation(
         daily = "aprox. 500–1.000 likes/dia"
 
     text = (
-        "🧾 <b>CONFIRMAR PLANO</b>\n"
+        "<b>CONFIRMAR PLANO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 Serviço: <b>{rp.title}</b>\n"
-        f"❤️ Entrega: <b>{daily}</b>\n"
-        f"📆 Período: <b>{days} dias</b>\n"
-        f"💵 Valor/dia: <b>R$ {format_price(unit_price)}</b>\n"
-        f"💰 Total: <b>R$ {format_price(total)}</b>\n"
-        f"👛 Seu saldo: <b>R$ {format_price(balance)}</b>"
+        f"Serviço: <b>{rp.title}</b>\n"
+        f"Entrega: <b>{daily}</b>\n"
+        f"Período: <b>{days} dias</b>\n"
+        f"Valor/dia: <b>R$ {format_price(unit_price)}</b>\n"
+        f"Total: <b>R$ {format_price(total)}</b>\n"
+        f"Seu saldo: <b>R$ {format_price(balance)}</b>"
     )
     if is_reseller and discount > 0:
-        text += f"\n🤝 Desconto revenda: <b>{discount}%</b>"
+        text += f"\nDesconto revenda: <b>{discount}%</b>"
     text += "\n\nEscolha como deseja pagar:"
 
     kb = checkout_menu(code, ref_value=str(days), allow_balance=True)
@@ -254,14 +259,14 @@ async def _create_pix_order(
     if not getattr(gateway, "configured", True):
         await edit_screen(
             query,
-            "⚠️ <b>O pagamento ainda não está configurado.</b>\n\n"
+            "<b>O pagamento ainda não está configurado.</b>\n\n"
             "Tente novamente mais tarde.",
             back_home(),
         )
         return
 
     try:
-        await query.message.edit_text("⏳ Gerando pagamento PIX...")
+        await query.message.edit_text("Gerando pagamento PIX...")
     except Exception:
         pass
 
@@ -287,10 +292,10 @@ async def _create_pix_order(
         logger.exception("Erro ao gerar PIX para pedido %s", order_id)
         await db.update_order_status(order_id, "failed", str(exc))
         error_text = (
-            "❌ <b>Não consegui gerar o PIX.</b>\n\n"
+            "<b>Não consegui gerar o PIX.</b>\n\n"
             "O sistema de pagamento recusou a cobrança ou a integração "
             "ainda não está pronta.\n\n"
-            f"📄 Pedido: <code>#{order_id}</code>\n"
+            f"Pedido: <code>#{order_id}</code>\n"
             "Tente novamente em alguns instantes. Se continuar, avise o suporte."
         )
         try:
@@ -302,13 +307,13 @@ async def _create_pix_order(
     await db.set_order_payment(order_id, charge.payment_id)
 
     caption = (
-        "💠 <b>PIX GERADO</b>\n"
+        "<b>PIX GERADO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 {description}\n"
-        f"💰 Valor: <b>R$ {format_price(amount)}</b>\n\n"
-        "📋 Toque em <b>Copiar código PIX</b> para copiar o pagamento.\n"
-        "🔄 Depois de pagar, toque em <b>Já paguei / verificar</b>.\n\n"
-        "⏳ <i>Aguardando pagamento...</i>"
+        f"{description}\n"
+        f"Valor: <b>R$ {format_price(amount)}</b>\n\n"
+        "Toque em <b>Copiar código PIX</b> para copiar o pagamento.\n"
+        "Depois de pagar, toque em <b>Já paguei / verificar</b>.\n\n"
+        "<i>Aguardando pagamento...</i>"
     )
     kb = payment_pending(charge.payment_id, charge.qr_code)
 
@@ -376,16 +381,16 @@ async def choose_preset_days(
     await _ack(query)
     parts = query.data.split(":")
     if len(parts) != 3:
-        await query.message.answer("⚠️ Opção inválida.")
+        await query.message.answer("Opção inválida.")
         return
     code = parts[1]
     try:
         days = int(parts[2])
     except ValueError:
-        await query.message.answer("⚠️ Quantidade de dias inválida.")
+        await query.message.answer("Quantidade de dias inválida.")
         return
     if code not in AUTOLIKE_CODES or not 1 <= days <= 90:
-        await query.message.answer("⚠️ Escolha entre 1 e 90 dias.")
+        await query.message.answer("Escolha entre 1 e 90 dias.")
         return
     await _show_dynamic_confirmation(
         query, db, config, query.from_user.id, code, days
@@ -401,7 +406,7 @@ async def choose_custom_days(
     await _ack(query)
     code = query.data.split(":", 1)[1]
     if code not in AUTOLIKE_CODES:
-        await query.message.answer("⚠️ Produto inválido.")
+        await query.message.answer("Produto inválido.")
         return
 
     await db.set_customer_pending_input(
@@ -413,12 +418,12 @@ async def choose_custom_days(
     await state.set_state(CustomerPlanFlow.waiting_days)
     await state.update_data(custom_plan_code=code)
     await query.message.answer(
-        "📆 <b>ESCOLHER PERÍODO</b>\n"
+        "<b>ESCOLHER PERÍODO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Digite quantos dias você quer contratar.\n"
         "Pode ser qualquer número entre <b>1 e 90</b>, por exemplo: "
         "<code>33</code> ou <code>46</code>.\n"
-        f"\n🔧 REF: DAYS:{code}",
+        f"\nREF: DAYS:{code}",
         reply_markup=ForceReply(
             selective=True,
             input_field_placeholder="Ex.: 33",
@@ -453,7 +458,7 @@ async def custom_days_persistent_input(
         return
 
     if not 1 <= days <= 90:
-        await message.reply("⚠️ O período permitido é de <b>1 a 90 dias</b>.")
+        await message.reply("O período permitido é de <b>1 a 90 dias</b>.")
         return
 
     await db.clear_customer_pending_input(message.from_user.id)
@@ -487,10 +492,10 @@ async def custom_days_reply(
     try:
         days = int((message.text or "").strip())
     except ValueError:
-        await message.reply("⚠️ Envie somente um número de <b>1 a 90</b>.")
+        await message.reply("Envie somente um número de <b>1 a 90</b>.")
         return
     if not 1 <= days <= 90:
-        await message.reply("⚠️ O período permitido é de <b>1 a 90 dias</b>.")
+        await message.reply("O período permitido é de <b>1 a 90 dias</b>.")
         return
 
     await db.clear_customer_pending_input(message.from_user.id)
@@ -515,10 +520,10 @@ async def custom_days_state(
     try:
         days = int((message.text or "").strip())
     except ValueError:
-        await message.reply("⚠️ Envie somente um número de <b>1 a 90</b>.")
+        await message.reply("Envie somente um número de <b>1 a 90</b>.")
         return
     if not 1 <= days <= 90:
-        await message.reply("⚠️ O período permitido é de <b>1 a 90 dias</b>.")
+        await message.reply("O período permitido é de <b>1 a 90 dias</b>.")
         return
 
     await db.clear_customer_pending_input(message.from_user.id)
@@ -538,7 +543,7 @@ async def shop_likes2k(
     try:
         rp = await resolve_product(config, db, "likes2k")
         if not rp:
-            await query.message.answer("⚠️ Produto indisponível.")
+            await query.message.answer("Produto indisponível.")
             return
 
         price, is_reseller, discount = await _effective_price(
@@ -548,10 +553,9 @@ async def shop_likes2k(
         if not rp.service_ready:
             await edit_screen(
                 query,
-                "⚠️ <b>Serviço temporariamente indisponível.</b>\n\n"
-                "A integração de envio de likes ainda não está configurada.\n"
-                "O dono precisa cadastrar a chave com "
-                "<code>/setkey likesystem CHAVE</code>.",
+                "<b>2000 Likes temporariamente indisponível.</b>\n\n"
+                "Volte em alguns minutos ou fale com o suporte em "
+                "<b>Ajuda e suporte</b>. Nada foi cobrado.",
                 back_home(),
             )
             return
@@ -559,7 +563,7 @@ async def shop_likes2k(
         if price <= 0:
             await edit_screen(
                 query,
-                "⚠️ <b>Preço ainda não configurado.</b>\n\n"
+                "<b>Preço ainda não configurado.</b>\n\n"
                 "Esse serviço será liberado em breve.",
                 back_home(),
             )
@@ -570,20 +574,26 @@ async def shop_likes2k(
             return
 
         reseller_line = (
-            f"\n🤝 Revendedor: <b>{discount}% de desconto aplicado</b>"
+            f"\nRevendedor: <b>{discount}% de desconto aplicado</b>"
             if is_reseller and discount > 0
             else ""
         )
 
+        balance = _from_cents(await db.get_balance_cents(query.from_user.id))
         await edit_screen(
             query,
-            "❤️ <b>2000 LIKES</b>\n"
+            "<b>2000 LIKES</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Envio instantâneo de <b>2.000 likes</b> na sua conta "
-            "de Free Fire.\n\n"
-            f"💰 Valor: <b>R$ {format_price(price)}</b>"
-            f"{reseller_line}\n\n"
-            "Após o pagamento, você informará o UID da conta.",
+            "Envio de <b>2.000 likes</b> para a sua conta de Free Fire.\n\n"
+            f"Valor: <b>R$ {format_price(price)}</b>"
+            f"{reseller_line}\n"
+            f"Seu saldo: <b>R$ {format_price(balance)}</b>\n\n"
+            "<b>Como funciona</b>\n"
+            "1. Escolha pagar com Pix ou saldo.\n"
+            "2. Envie o <b>ID</b> da conta (só números).\n"
+            "3. Toque em <b>Enviar agora</b> ou reserve para as 04:10.\n\n"
+            "Se o envio falhar, o valor volta integralmente para o "
+            "seu saldo.",
             checkout_menu("likes2k", allow_balance=True),
         )
     except Exception as exc:  # noqa: BLE001
@@ -601,7 +611,7 @@ async def shop_passe(
     try:
         rp = await resolve_product(config, db, "passe")
         if not rp:
-            await query.message.answer("⚠️ Produto indisponível.")
+            await query.message.answer("Produto indisponível.")
             return
 
         price, is_reseller, discount = await _effective_price(
@@ -610,7 +620,7 @@ async def shop_passe(
         if not rp.service_ready:
             await edit_screen(
                 query,
-                "⚠️ <b>Passe de Elite temporariamente indisponível.</b>\n\n"
+                "<b>Passe de Elite temporariamente indisponível.</b>\n\n"
                 "A integração de entrega ainda não está configurada.",
                 back_home(),
             )
@@ -623,18 +633,18 @@ async def shop_passe(
         await state.set_state(PurchaseFlow.waiting_id)
         await state.update_data(product_code="passe")
         reseller_line = (
-            f"\n🤝 Desconto revenda: <b>{discount}%</b>"
+            f"\nDesconto revenda: <b>{discount}%</b>"
             if is_reseller and discount > 0
             else ""
         )
         await edit_screen(
             query,
-            "🎟️ <b>PASSE DE ELITE</b>\n"
+            "<b>PASSE DE ELITE</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Envie o <b>UID</b> da conta que vai receber o passe.\n\n"
-            f"💰 Valor: <b>R$ {format_price(price)}</b>"
+            "Envie o <b>ID</b> da conta que vai receber o passe.\n\n"
+            f"Valor: <b>R$ {format_price(price)}</b>"
             f"{reseller_line}\n\n"
-            "Depois de validar o UID, você escolhe PIX ou saldo.",
+            "Depois de validar o ID, você escolhe PIX ou saldo.",
             cancel_only(),
         )
     except Exception as exc:  # noqa: BLE001
@@ -669,15 +679,15 @@ async def shop_reseller(
 
             await edit_screen(
                 query,
-                "🤝 <b>ÁREA DO REVENDEDOR</b>\n"
+                "<b>ÁREA DO REVENDEDOR</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                "✅ Revenda ativa\n"
-                f"💸 Desconto automático: <b>{discount}%</b>\n\n"
-                "💰 <b>Sua tabela atual:</b>\n"
-                f"❤️ Auto Like 220: <b>R$ {format_price(p220_price)}/dia</b>\n"
-                f"💎 Auto Like 500: <b>R$ {format_price(p500_price)}/dia</b>\n"
-                f"🎟️ Passe de Elite: <b>R$ {format_price(passe_price)}</b>\n"
-                f"🤖 Aluguel do bot: <b>R$ {format_price(rent_price)}</b>\n\n"
+                "Revenda ativa\n"
+                f"Desconto automático: <b>{discount}%</b>\n\n"
+                "<b>Sua tabela atual:</b>\n"
+                f"Auto Like 220: <b>R$ {format_price(p220_price)}/dia</b>\n"
+                f"Auto Like 500: <b>R$ {format_price(p500_price)}/dia</b>\n"
+                f"Passe de Elite: <b>R$ {format_price(passe_price)}</b>\n"
+                f"Aluguel do bot: <b>R$ {format_price(rent_price)}</b>\n\n"
                 "Os valores já entram com desconto automaticamente no checkout.",
                 reseller_area_menu(),
             )
@@ -687,7 +697,7 @@ async def shop_reseller(
         if not rp or rp.price <= 0:
             await edit_screen(
                 query,
-                "🤝 <b>REVENDA</b>\n\n"
+                "<b>REVENDA</b>\n\n"
                 "O acesso de revendedor ainda não está disponível para compra.",
                 back_home(),
             )
@@ -696,12 +706,12 @@ async def shop_reseller(
         discount = await reseller_discount_percent(db)
         await edit_screen(
             query,
-            "🤝 <b>ACESSO REVENDA</b>\n"
+            "<b>ACESSO REVENDA</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Depois da confirmação, sua conta recebe automaticamente a "
             "<b>tabela de revendedor</b>.\n\n"
-            f"💸 Desconto atual: <b>{discount}%</b> nos produtos elegíveis\n"
-            f"💰 Acesso: <b>R$ {format_price(rp.price)}</b>\n\n"
+            f"Desconto atual: <b>{discount}%</b> nos produtos elegíveis\n"
+            f"Acesso: <b>R$ {format_price(rp.price)}</b>\n\n"
             "O acesso fica vinculado ao seu Telegram.",
             checkout_menu("reseller_access", allow_balance=True),
         )
@@ -811,12 +821,12 @@ async def _ask_pix_balance_amount(
     balance = _from_cents(await db.get_balance_cents(query.from_user.id))
     await state.set_state(CustomerPlanFlow.waiting_balance_amount)
     await query.message.answer(
-        "💰 <b>ADICIONAR SALDO</b>\n"
+        "<b>ADICIONAR SALDO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"👛 Saldo atual: <b>R$ {format_price(balance)}</b>\n\n"
+        f"Saldo atual: <b>R$ {format_price(balance)}</b>\n\n"
         "Digite o valor que deseja adicionar via PIX.\n"
         "Mínimo: <b>R$ 1,00</b> · Máximo: <b>R$ 5.000,00</b>\n"
-        "\n🔧 REF: BALANCE",
+        "\nREF: BALANCE",
         reply_markup=ForceReply(
             selective=True,
             input_field_placeholder="Ex.: 20,00",
@@ -840,26 +850,26 @@ async def _balance_amount_response(
     try:
         amount = Decimal(raw).quantize(Decimal("0.01"))
     except (InvalidOperation, ValueError):
-        await message.reply("⚠️ Valor inválido. Exemplo: <code>20,00</code>.")
+        await message.reply("Valor inválido. Exemplo: <code>20,00</code>.")
         return
 
     if amount < Decimal("1.00") or amount > Decimal("5000.00"):
         await message.reply(
-            "⚠️ Escolha um valor entre <b>R$ 1,00 e R$ 5.000,00</b>."
+            "Escolha um valor entre <b>R$ 1,00 e R$ 5.000,00</b>."
         )
         return
 
     if not getattr(gateway, "configured", True):
         await message.reply(
-            "⚠️ <b>Pagamento temporariamente indisponível.</b>\n\n"
+            "<b>Pagamento temporariamente indisponível.</b>\n\n"
             "O pagamento ainda não está configurado."
         )
         return
 
     await state.clear()
     status = await message.answer(
-        "⏳ <b>Gerando seu PIX...</b>\n"
-        f"💰 Valor da recarga: <b>R$ {format_price(amount)}</b>"
+        "<b>Gerando seu PIX...</b>\n"
+        f"Valor da recarga: <b>R$ {format_price(amount)}</b>"
     )
 
     order_id = await db.create_order(
@@ -882,10 +892,10 @@ async def _balance_amount_response(
         logger.exception("Erro ao gerar PIX da recarga pedido=%s", order_id)
         await db.update_order_status(order_id, "failed", str(exc))
         await status.edit_text(
-            "❌ <b>Não consegui gerar o PIX.</b>\n\n"
+            "<b>Não consegui gerar o PIX.</b>\n\n"
             "O sistema de pagamento recusou a cobrança ou a integração "
             "ainda não está pronta.\n\n"
-            f"📄 Pedido: <code>#{order_id}</code>\n"
+            f"Pedido: <code>#{order_id}</code>\n"
             "Tente novamente. Se continuar, avise o suporte.",
             reply_markup=back_home(),
         )
@@ -894,13 +904,13 @@ async def _balance_amount_response(
     await db.set_order_payment(order_id, charge.payment_id)
 
     caption = (
-        "💰 <b>RECARGA DE SALDO</b>\n"
+        "<b>RECARGA DE SALDO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📄 Pedido: <code>#{order_id}</code>\n"
-        f"💵 Valor: <b>R$ {format_price(amount)}</b>\n\n"
-        "📋 Toque em <b>Copiar código PIX</b> para copiar o pagamento.\n"
-        "🔄 Depois de pagar, toque em <b>Já paguei / verificar</b>.\n\n"
-        "⏳ <i>Aguardando pagamento...</i>"
+        f"Pedido: <code>#{order_id}</code>\n"
+        f"Valor: <b>R$ {format_price(amount)}</b>\n\n"
+        "Toque em <b>Copiar código PIX</b> para copiar o pagamento.\n"
+        "Depois de pagar, toque em <b>Já paguei / verificar</b>.\n\n"
+        "<i>Aguardando pagamento...</i>"
     )
     kb = payment_pending(charge.payment_id, charge.qr_code)
 
@@ -960,7 +970,7 @@ async def shop_rent(
     try:
         rp = await resolve_product(config, db, "bot_rental")
         if not rp:
-            await query.message.answer("⚠️ Produto indisponível.")
+            await query.message.answer("Produto indisponível.")
             return
 
         price, is_reseller, discount = await _effective_price(
@@ -969,25 +979,25 @@ async def shop_rent(
         if price <= 0:
             await edit_screen(
                 query,
-                "🤖 <b>ALUGAR BOT</b>\n\n"
+                "<b>ALUGAR BOT</b>\n\n"
                 "O aluguel ainda não está disponível para compra.",
                 back_home(),
             )
             return
 
         reseller_line = (
-            f"\n🤝 Desconto revenda: <b>{discount}%</b>"
+            f"\nDesconto revenda: <b>{discount}%</b>"
             if is_reseller and discount > 0
             else ""
         )
         await edit_screen(
             query,
-            "🤖 <b>ALUGAR AURORA SYSTEM</b>\n"
+            "<b>ALUGAR AURORA SYSTEM</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "📆 Período: <b>30 dias</b>\n"
-            "👥 Uso: <b>1 grupo</b>\n"
-            "❤️ O bot ficará disponível no grupo para os comandos liberados.\n\n"
-            f"💰 Valor: <b>R$ {format_price(price)}</b>"
+            "Período: <b>30 dias</b>\n"
+            "Uso: <b>1 grupo</b>\n"
+            "O bot ficará disponível no grupo para os comandos liberados.\n\n"
+            f"Valor: <b>R$ {format_price(price)}</b>"
             f"{reseller_line}\n\n"
             "Após o pagamento, você receberá o botão para adicionar o bot ao grupo.",
             checkout_menu("bot_rental", allow_balance=True),
@@ -1098,13 +1108,28 @@ async def checkout_pix(
     gateway: PaymentGateway,
     ffhub_shop: FFHubShopApi,
 ) -> None:
-    await _ack(query, "Gerando PIX...")
+    lock = _checkout_locks.setdefault(query.from_user.id, _asyncio.Lock())
+    if lock.locked():
+        await _ack(query, "Já estou gerando seu Pix, só um instante.")
+        return
+    async with lock:
+        await _checkout_pix_locked(query, db, config, gateway, ffhub_shop)
+
+
+async def _checkout_pix_locked(
+    query: CallbackQuery,
+    db: Database,
+    config: Config,
+    gateway: PaymentGateway,
+    ffhub_shop: FFHubShopApi,
+) -> None:
+    await _ack(query, "Gerando Pix...")
     code, ref_value = _parse_checkout(query.data, "paypix:")
     details = await _checkout_details(
         db, config, query.from_user.id, code, ref_value, ffhub_shop
     )
     if not details:
-        await query.message.answer("⚠️ Pedido inválido ou indisponível.")
+        await query.message.answer("Pedido inválido ou indisponível.")
         return
 
     amount, description, game_id, days, metadata = details
@@ -1142,7 +1167,7 @@ async def checkout_binance(
     )
     if not details:
         await _ack(query)
-        await query.message.answer("⚠️ Pedido inválido ou indisponível.")
+        await query.message.answer("Pedido inválido ou indisponível.")
         return
     await _ack(query)
     amount, description, game_id, days, metadata = details
@@ -1167,17 +1192,34 @@ async def checkout_balance(
     delivery: DeliveryService,
     ffhub_shop: FFHubShopApi,
 ) -> None:
+    lock = _checkout_locks.setdefault(query.from_user.id, _asyncio.Lock())
+    if lock.locked():
+        await _ack(query, "Compra já em andamento, só um instante.")
+        return
+    async with lock:
+        await _checkout_balance_locked(
+            query, db, config, delivery, ffhub_shop
+        )
+
+
+async def _checkout_balance_locked(
+    query: CallbackQuery,
+    db: Database,
+    config: Config,
+    delivery: DeliveryService,
+    ffhub_shop: FFHubShopApi,
+) -> None:
     await _ack(query)
     code, ref_value = _parse_checkout(query.data, "paybal:")
     if code == "balance_topup":
-        await query.message.answer("⚠️ Use PIX para adicionar saldo.")
+        await query.message.answer("Use PIX para adicionar saldo.")
         return
 
     details = await _checkout_details(
         db, config, query.from_user.id, code, ref_value, ffhub_shop
     )
     if not details:
-        await query.message.answer("⚠️ Pedido inválido ou indisponível.")
+        await query.message.answer("Pedido inválido ou indisponível.")
         return
 
     amount, description, game_id, days, metadata = details
@@ -1201,12 +1243,12 @@ async def checkout_balance(
     if not ok:
         await db.update_order_status(order_id, "failed")
         await query.message.answer(
-            f"⚠️ Saldo insuficiente. Você tem R$ {format_price(_from_cents(remaining))}."
+            f"Saldo insuficiente. Você tem R$ {format_price(_from_cents(remaining))}."
         )
         return
 
     await db.update_order_status(order_id, "paid")
-    await query.message.answer("✅ Pago com saldo!")
+    await query.message.answer("Pago com saldo!")
     try:
         await query.message.edit_reply_markup(reply_markup=None)
     except Exception:
@@ -1238,18 +1280,18 @@ async def purchase_receive_id(
     if rp.delivery != "passe":
         await state.clear()
         await message.answer(
-            "ℹ️ Esse fluxo antigo foi removido. Use o menu principal.",
+            "Esse fluxo antigo foi removido. Use o menu principal.",
             reply_markup=main_menu(False, await user_lang(db, message.from_user)),
         )
         return
 
-    checking = await message.answer("⏳ Validando ID...")
+    checking = await message.answer("Validando ID...")
     info = await passe.confirmar(game_id, region=config.default_region)
 
     if not info.ok:
         # Nunca repassa a mensagem da integração ao cliente.
         await checking.edit_text(
-            "❌ Não foi possível validar esse ID. "
+            "Não foi possível validar esse ID. "
             "Confira os números e tente novamente.",
             reply_markup=cancel_only(),
         )
@@ -1260,9 +1302,9 @@ async def purchase_receive_id(
     level = info.data.get("nivel") or info.data.get("level")
     account_region = info.data.get("regiao") or config.default_region
     nick_line = (
-        f"👤 Nick: <b>{nick or 'Não informado'}</b>\n"
-        f"🏅 Nível: <b>{level or '—'}</b>\n"
-        f"🌎 Região: <b>{account_region}</b>\n"
+        f"Nick: <b>{nick or 'Não informado'}</b>\n"
+        f"Nível: <b>{level or '—'}</b>\n"
+        f"Região: <b>{account_region}</b>\n"
     )
 
     price, is_reseller, discount = await _effective_price(
@@ -1270,18 +1312,18 @@ async def purchase_receive_id(
     )
     await state.clear()
     reseller_line = (
-        f"🤝 Desconto revenda: <b>{discount}%</b>\n"
+        f"Desconto revenda: <b>{discount}%</b>\n"
         if is_reseller and discount > 0
         else ""
     )
     await checking.edit_text(
-        "🧾 <b>CONFIRMAR PEDIDO</b>\n"
+        "<b>CONFIRMAR PEDIDO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 Produto: <b>{rp.title}</b>\n"
-        f"🎮 UID: <code>{game_id}</code>\n"
+        f"Produto: <b>{rp.title}</b>\n"
+        f"ID: <code>{game_id}</code>\n"
         f"{nick_line}"
         f"{reseller_line}"
-        f"💰 Valor: <b>R$ {format_price(price)}</b>\n\n"
+        f"Valor: <b>R$ {format_price(price)}</b>\n\n"
         "Escolha como deseja pagar:",
         reply_markup=checkout_menu(
             "passe",
@@ -1303,11 +1345,11 @@ async def cb_check(
     payment_id = query.data.split(":", 1)[1]
     order = await db.get_order_by_payment(payment_id)
     if not order:
-        await query.message.answer("⚠️ Pedido não encontrado.")
+        await query.message.answer("Pedido não encontrado.")
         return
 
     if order["status"] == "delivered":
-        await query.message.answer("✅ Este pedido já foi entregue!")
+        await query.message.answer("Este pedido já foi entregue!")
         return
 
     status = await gateway.get_status(payment_id)
@@ -1315,9 +1357,9 @@ async def cb_check(
         await delivery.fulfill_order(order["id"])
     elif status in (PaymentStatus.PENDING, PaymentStatus.UNKNOWN):
         await query.message.answer(
-            "⏳ Pagamento ainda não identificado. Aguarde alguns segundos e tente de novo."
+            "Pagamento ainda não identificado. Aguarde alguns segundos e tente de novo."
         )
     else:
         await query.message.answer(
-            f"❌ Pagamento {status.value}. Gere um novo pedido se necessário."
+            f"Pagamento {status.value}. Gere um novo pedido se necessário."
         )

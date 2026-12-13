@@ -123,17 +123,17 @@ def load_config() -> Config:
     products = {
         "passe": Product(
             code="passe",
-            title="🎟️ Passe de Elite",
+            title="Passe de Elite",
             description=(
                 "Entrega automática do <b>Passe de Elite</b> na sua conta "
-                "de Free Fire. Basta informar seu UID."
+                "de Free Fire. Basta informar seu ID."
             ),
             price=price_passe,
             delivery="passe",
         ),
         "autolike220": Product(
             code="autolike220",
-            title="❤️ Auto Like 220",
+            title="Auto Like 220",
             description=(
                 "Receba <b>220 likes por dia</b>. Você escolhe de 1 a 90 dias "
                 "e o valor é calculado automaticamente."
@@ -143,7 +143,7 @@ def load_config() -> Config:
         ),
         "autolike500": Product(
             code="autolike500",
-            title="💎 Auto Like 500",
+            title="Auto Like 500",
             description=(
                 "Receba aproximadamente <b>500 a 1.000 likes por dia</b>. "
                 "Você escolhe de 1 a 90 dias e o valor é calculado automaticamente."
@@ -153,7 +153,7 @@ def load_config() -> Config:
         ),
         "likes2k": Product(
             code="likes2k",
-            title="❤️ 2000 Likes",
+            title="2000 Likes",
             description=(
                 "Envio instantâneo de <b>2.000 likes</b> na sua conta "
                 "de Free Fire."
@@ -163,7 +163,7 @@ def load_config() -> Config:
         ),
         "reseller_access": Product(
             code="reseller_access",
-            title="🤝 Revenda",
+            title="Revenda",
             description=(
                 "Libera a <b>área de revendedor</b> com preços reduzidos "
                 "automaticamente nos produtos elegíveis."
@@ -173,14 +173,14 @@ def load_config() -> Config:
         ),
         "balance_topup": Product(
             code="balance_topup",
-            title="💰 Adicionar saldo",
+            title="Adicionar saldo",
             description="Adicione saldo à sua carteira do bot via PIX.",
             price=Decimal("0.00"),
             delivery="balance_topup",
         ),
         "bot_rental": Product(
             code="bot_rental",
-            title="🤖 Alugar bot",
+            title="Alugar bot",
             description=(
                 "Aluguel do Aurora System por <b>30 dias</b> para o seu grupo."
             ),
@@ -202,21 +202,21 @@ def load_config() -> Config:
         # Produtos antigos mantidos para pedidos já existentes.
         "like2_single": Product(
             code="like2_single",
-            title="💎 Like2 • Envio único",
+            title="Like2 • Envio único",
             description=(
                 "Um envio pago de likes pela FFHub. "
-                "Após o PIX ser aprovado, o bot solicita seu UID e envia automaticamente."
+                "Após o PIX ser aprovado, o bot solicita seu ID e envia automaticamente."
             ),
             price=price_like2_single,
             delivery="ffhub_like_once",
         ),
         "like2_7d": Product(
             code="like2_7d",
-            title="💎 Auto Like 500/1000 • 7 dias",
+            title="Auto Like 500/1000 • 7 dias",
             description=(
                 "Receba aproximadamente <b>500 a 1.000 likes por dia</b> "
                 "durante <b>7 dias</b>. Após o PIX ser aprovado, o bot solicita "
-                "seu UID e inicia os envios automáticos."
+                "seu ID e inicia os envios automáticos."
             ),
             price=price_like2_7d,
             delivery="ffhub_autolike",
@@ -224,11 +224,11 @@ def load_config() -> Config:
         ),
         "like2_15d": Product(
             code="like2_15d",
-            title="💎 Auto Like 500/1000 • 15 dias",
+            title="Auto Like 500/1000 • 15 dias",
             description=(
                 "Receba aproximadamente <b>500 a 1.000 likes por dia</b> "
                 "durante <b>15 dias</b>. Após o PIX ser aprovado, o bot solicita "
-                "seu UID e inicia os envios automáticos."
+                "seu ID e inicia os envios automáticos."
             ),
             price=price_like2_15d,
             delivery="ffhub_autolike",
@@ -236,11 +236,11 @@ def load_config() -> Config:
         ),
         "like2_30d": Product(
             code="like2_30d",
-            title="💎 Auto Like 500/1000 • 30 dias",
+            title="Auto Like 500/1000 • 30 dias",
             description=(
                 "Receba aproximadamente <b>500 a 1.000 likes por dia</b> "
                 "durante <b>30 dias</b>. Após o PIX ser aprovado, o bot solicita "
-                "seu UID e inicia os envios automáticos."
+                "seu ID e inicia os envios automáticos."
             ),
             price=price_like2_30d,
             delivery="ffhub_autolike",
@@ -249,10 +249,10 @@ def load_config() -> Config:
         # ---- Produtos da API de produtos (presentes, diamantes, Snickers) ----
         "gift": Product(
             code="gift",
-            title="🎁 Presente Free Fire",
+            title="Presente Free Fire",
             description=(
                 "Envio de presentes do catálogo direto para a conta "
-                "informada pelo UID."
+                "informada pelo ID."
             ),
             # Preço dinâmico: custo do catálogo + margem (/margem).
             price=Decimal("0.00"),
@@ -260,7 +260,7 @@ def load_config() -> Config:
         ),
         "snickers": Product(
             code="snickers",
-            title="🍫 Código Snickers",
+            title="Código Snickers",
             description=(
                 "Resgate do código Snickers na sua conta usando o "
                 "<b>token Rewards</b>."
@@ -273,7 +273,7 @@ def load_config() -> Config:
         code = diamond_code(qty)
         products[code] = Product(
             code=code,
-            title=f"💎 {qty:,} Diamantes".replace(",", "."),
+            title=f"{qty:,} Diamantes".replace(",", "."),
             description=(
                 f"Recarga de <b>{qty:,} diamantes</b> usando o "
                 "<b>token Rewards</b> da sua conta."

@@ -88,8 +88,22 @@ class LikeSystemApi:
                     else:
                         data = {"result": parsed}
 
-                    ok = 200 <= resp.status < 300
-                    error = data.get("error")
+                    # HTTP 200 não basta: success=false ou campo de erro
+                    # significam que nada foi entregue.
+                    error = (
+                        data.get("error")
+                        or data.get("message")
+                        or data.get("detail")
+                    )
+                    success = data.get("success")
+                    ok = (
+                        200 <= resp.status < 300
+                        and success is not False
+                        and str(success).lower() != "false"
+                        and not data.get("error")
+                    )
+                    if ok:
+                        error = None
 
                     if not ok:
                         logger.warning(

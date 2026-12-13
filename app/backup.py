@@ -4,11 +4,11 @@ O deploy da Square Cloud substitui os arquivos da aplicação e apaga o
 data/bot.db, levando saldo, pedidos, estoque e chaves. Para não perder nada:
 
 - A cada poucos minutos, se o banco mudou, o bot envia uma cópia para o
-  privado do primeiro dono e FIXA essa mensagem (a anterior é apagada).
+ privado do primeiro dono e FIXA essa mensagem (a anterior é apagada).
 - Ao iniciar sem banco (ou com banco vazio), o bot procura a mensagem fixada
-  no privado dos donos e restaura o arquivo antes de abrir o banco.
+ no privado dos donos e restaura o arquivo antes de abrir o banco.
 - /backup força um backup na hora; responder um arquivo .db com /restaurar
-  troca o banco e reinicia o bot (AUTORESTART da Square Cloud).
+ troca o banco e reinicia o bot (AUTORESTART da Square Cloud).
 """
 from __future__ import annotations
 
@@ -113,7 +113,7 @@ async def restore_if_needed(bot: Bot, db_path: str, owner_ids: list[int]) -> boo
         try:
             await bot.send_message(
                 owner_id,
-                "♻️ <b>Banco restaurado do último backup</b>\n"
+                "<b>Banco restaurado do último backup</b>\n"
                 "Saldo, pedidos, estoque e chaves foram recuperados após a atualização.",
                 disable_notification=True,
             )
@@ -161,7 +161,7 @@ async def backup_now(bot: Bot, db: Database, config: Config, *, force: bool = Fa
             owner_id,
             BufferedInputFile(data, filename=f"{BACKUP_PREFIX}-{stamp}.db"),
             caption=(
-                "💾 Backup automático do banco (saldo, pedidos, estoque, chaves).\n"
+                "Backup automático do banco (saldo, pedidos, estoque, chaves).\n"
                 "Não desafixe nem apague: é daqui que o bot se recupera após uma atualização."
             ),
             disable_notification=True,
@@ -202,10 +202,10 @@ async def cmd_backup(message: Message, bot: Bot, db: Database, config: Config) -
         return
     try:
         await backup_now(bot, db, config, force=True)
-        await message.answer("✅ Backup feito e fixado no privado do dono principal.")
+        await message.answer("Backup feito e fixado no privado do dono principal.")
     except Exception as exc:  # noqa: BLE001
         logger.exception("Falha no /backup")
-        await message.answer(f"⚠️ Falha no backup: {exc}")
+        await message.answer(f"Falha no backup: {exc}")
 
 
 @router.message(Command("restaurar"), F.chat.type == "private")
@@ -217,7 +217,7 @@ async def cmd_restore(message: Message, bot: Bot, db: Database, config: Config) 
     if not doc:
         await message.answer(
             "Responda a um arquivo <code>.db</code> de backup com <code>/restaurar</code>.\n"
-            "⚠️ Isso substitui TODO o banco atual pelo do arquivo."
+            "Isso substitui TODO o banco atual pelo do arquivo."
         )
         return
 
@@ -226,7 +226,7 @@ async def cmd_restore(message: Message, bot: Bot, db: Database, config: Config) 
     await bot.download(doc, destination=tmp)
     if not _is_sqlite(tmp):
         tmp.unlink(missing_ok=True)
-        await message.answer("⚠️ Esse arquivo não é um banco SQLite válido.")
+        await message.answer("Esse arquivo não é um banco SQLite válido.")
         return
 
     # Guarda o banco atual antes de trocar.
@@ -238,7 +238,7 @@ async def cmd_restore(message: Message, bot: Bot, db: Database, config: Config) 
     if path.exists():
         path.replace(path.with_name(f"{path.stem}-antes-restaurar-{int(time.time())}.db"))
     tmp.replace(path)
-    await message.answer("♻️ Banco restaurado. Reiniciando o bot para carregar os dados…")
+    await message.answer("Banco restaurado. Reiniciando o bot para carregar os dados…")
     logger.warning("Banco restaurado via /restaurar por %s; reiniciando.", message.from_user.id)
     await asyncio.sleep(1)
     os._exit(0)

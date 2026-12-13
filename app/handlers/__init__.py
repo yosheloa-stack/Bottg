@@ -17,6 +17,7 @@ from app.handlers import (
     info,
     likes,
     owner_autolike,
+    owner_panel,
     paid_autolike,
     payments,
     produtos,
@@ -41,7 +42,7 @@ async def _on_error(event: ErrorEvent) -> bool:
     if message is not None and (message.text or "").startswith("/"):
         try:
             await message.answer(
-                "⚠️ Não consegui processar esse comando agora. "
+                "Não consegui processar esse comando agora. "
                 "Tente novamente em instantes."
             )
         except Exception:  # noqa: BLE001
@@ -66,6 +67,7 @@ def register_handlers(dp: Dispatcher) -> None:
     # Controle de pagamentos (VIP, VIP2, aluguel) — só donos.
     dp.include_router(payments.router)
     # Comandos administrativos por texto têm prioridade sobre estados de compra.
+    dp.include_router(owner_panel.router)
     dp.include_router(admin.router)
     dp.include_router(binance.router)
     # Loja de produtos (kasane): diamantes, passe, ninja, itens, pacotes.

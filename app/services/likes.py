@@ -1,7 +1,7 @@
 """Cliente exclusivo da Likes Painel API.
 
 Contrato da API:
-- GET /api/like?uid=<UID>&quantity=<1-200>
+- GET /api/like?uid=<ID>&quantity=<1-200>
 - GET /api/quota
 - Header obrigatório: X-API-Key
 """

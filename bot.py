@@ -39,7 +39,7 @@ from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import LikesApi
 from app.services.likesystem import LikeSystemApi
-from app.handlers.paid_autolike import deliver_likesystem_2k
+from app.handlers.paid_autolike import Like2kFailure, deliver_likesystem_2k
 from app.services.hublike import HublikeApi
 from app.services.kasane_products import KasaneProductsApi
 from app.produtos_loja import sweep_interrupted_orders
@@ -150,15 +150,15 @@ async def notify_autolike_no_delivery(
     done = int(sub.get("sends_done") or 0)
     total = int(sub.get("days_total") or 0)
     text = (
-        "⚠️ <b>Auto Like: envio de hoje não realizado</b>\n"
+        "<b>Auto Like: envio de hoje não realizado</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"👤 Nick: <b>{html.escape(nickname or 'Jogador')}</b>\n"
-        f"🆔 UID: <code>{html.escape(str(sub['game_id']))}</code>\n\n"
+        f"Nick: <b>{html.escape(nickname or 'Jogador')}</b>\n"
+        f"ID: <code>{html.escape(str(sub['game_id']))}</code>\n\n"
         "Este ID já atingiu o limite de likes que pode receber hoje, por isso "
         "nenhum like foi entregue nesta tentativa.\n\n"
-        f"✅ Esta entrega <b>não foi descontada</b> do seu plano "
+        f"Esta entrega <b>não foi descontada</b> do seu plano "
         f"(<b>{done}/{total}</b> entregas realizadas).\n"
-        f"⏰ Nova tentativa automática: <b>{when.strftime('%d/%m/%Y')} às "
+        f"Nova tentativa automática: <b>{when.strftime('%d/%m/%Y')} às "
         f"{when.strftime('%H:%M')}</b>."
     )
     try:
@@ -190,9 +190,9 @@ async def handle_autolike_no_delivery(
 ) -> None:
     """0 likes entregues: não conta no plano e agenda nova tentativa.
 
-    Tentativas no mesmo dia são silenciosas; o cliente só recebe o aviso
-    quando a próxima tentativa fica para o dia seguinte.
-    """
+ Tentativas no mesmo dia são silenciosas; o cliente só recebe o aviso
+ quando a próxima tentativa fica para o dia seguinte.
+ """
     sub_id = int(sub["id"])
     next_at = await db.defer_autolike_no_delivery(sub_id, result_text=result_text)
     logger.warning(
@@ -378,11 +378,11 @@ async def watch_ffhub_autolikes(
                             int(updated["order_id"]), "delivered"
                         )
                     completed_text = (
-                        "🏁 <b>Plano Auto-Like Premium concluído!</b>\n\n"
-                        f"👤 Nick: <b>{safe_nickname}</b>\n"
-                        f"🆔 UID: <code>{updated['game_id']}</code>\n"
-                        f"❤️ Total enviado: <b>+{total_accumulated}</b>\n"
-                        f"✅ Foram concluídas <b>{total} entregas diárias</b>."
+                        "<b>Plano Auto-Like Premium concluído!</b>\n\n"
+                        f"Nick: <b>{safe_nickname}</b>\n"
+                        f"ID: <code>{updated['game_id']}</code>\n"
+                        f"Total enviado: <b>+{total_accumulated}</b>\n"
+                        f"Foram concluídas <b>{total} entregas diárias</b>."
                     )
                     try:
                         await bot.send_message(
@@ -545,9 +545,9 @@ async def watch_autosystem_autolikes(
                     try:
                         await bot.send_message(
                             int(updated["user_id"]),
-                            "🏁 <b>Auto Like 220 concluído!</b>\n\n"
-                            f"🆔 UID: <code>{updated['game_id']}</code>\n"
-                            f"✅ Foram concluídas <b>{total} entregas</b>.",
+                            "<b>Auto Like 220 concluído!</b>\n\n"
+                            f"ID: <code>{updated['game_id']}</code>\n"
+                            f"Foram concluídas <b>{total} entregas</b>.",
                         )
                     except Exception:  # noqa: BLE001
                         logger.exception(
@@ -564,6 +564,7 @@ async def watch_likesystem_reserved(
     bot: Bot,
     db: Database,
     likesystem_api: LikeSystemApi,
+    config=None,
 ) -> None:
     """Envia pedidos reservados de 2000 likes às 04:10 horário de Brasília."""
     from zoneinfo import ZoneInfo
@@ -579,9 +580,20 @@ async def watch_likesystem_reserved(
                 for order in orders:
                     try:
                         receipt = await deliver_likesystem_2k(
-                            bot, db, likesystem_api, order,
+                            bot, db, likesystem_api, order, config,
                         )
                         await bot.send_message(int(order["user_id"]), receipt)
+                    except Like2kFailure as exc:
+                        # Devolução ou análise: cliente é avisado na hora.
+                        try:
+                            await bot.send_message(
+                                int(order["user_id"]), exc.client_text
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.exception(
+                                "Falha ao avisar cliente do 2K reservado %s",
+                                order["id"],
+                            )
                     except Exception:  # noqa: BLE001
                         logger.exception(
                             "Falha ao enviar 2K reservado | order=%s uid=%s",
@@ -596,7 +608,7 @@ async def watch_likesystem_reserved(
 
 async def main() -> None:
     config = load_config()
-    logger.info("AURORA_BUILD=MENU_V2_2026_10_16")
+    logger.info("AURORA_BUILD=SEM_EMOJI_PAINEL_DONO_2026_12_13")
     logger.info("BOTTG_PRODUTOS=kasane-loja-v1")
 
     bot = Bot(
@@ -775,7 +787,7 @@ async def main() -> None:
         )
 
     likesystem_task = asyncio.create_task(
-        watch_likesystem_reserved(bot, db, likesystem_api),
+        watch_likesystem_reserved(bot, db, likesystem_api, config),
         name="likesystem-reserved-watcher",
     )
     logger.info("Agendador de 2K reservados iniciado (04:10 BRT).")

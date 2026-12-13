@@ -3,9 +3,9 @@
 Dinheiro:
 - Débito de saldo UMA vez por pedido (spend_wallet_once, idempotente).
 - Falha terminal comprovada devolve integral UMA vez (credit_wallet já é
-  idempotente por pedido) e marca o pedido como refunded.
+ idempotente por pedido) e marca o pedido como refunded.
 - Incerto (ou polling esgotado sem terminal) NÃO devolve nem reexecuta:
-  pedido vai para review e os donos são avisados.
+ pedido vai para review e os donos são avisados.
 - A execução repete sempre a MESMA chave_idempotencia do pedido local.
 - Token nunca é logado/guardado: o pedido guarda só o destino mascarado.
 """
@@ -90,11 +90,11 @@ def round_up_90(cents: float) -> int:
 def default_price_cents(product: KasaneProduct) -> int | None:
     """Preço padrão de venda, sem ajuste do dono.
 
-    passe R$ 5,00 · ninja R$ 25,00 · diamantes custo+40% arredondado ,90 ·
-    itens/pacotes custo+40% (mínimo custo+R$ 2) arredondado ,90.
-    Os preços de diamantes da kasane nasceram inativos/não confirmados,
-    então vale a fórmula sobre o custo do catálogo.
-    """
+ passe R$ 5,00 · ninja R$ 25,00 · diamantes custo+40% arredondado ,90 ·
+ itens/pacotes custo+40% (mínimo custo+R$ 2) arredondado ,90.
+ Os preços de diamantes da kasane nasceram inativos/não confirmados,
+ então vale a fórmula sobre o custo do catálogo.
+ """
     if product.tipo == "passe":
         return DEFAULT_PASSE_CENTS
     if product.tipo == "ninja":
@@ -126,10 +126,10 @@ def _cents_from(raw) -> int | None:
 async def set_dima_price(db: Database, quantidade: int, value) -> None:
     """Grava o preço dos diamantes nos DOIS lugares (loja nova + menu antigo).
 
-    ``value`` Decimal/str = novo preço; None = reset (volta à fórmula).
-    Sem isso, ``/preco dima200 8,50`` mudava só o menu antigo (product_settings
-    ``dima_200``) e a Loja de produtos seguia na fórmula custo+40%.
-    """
+ ``value`` Decimal/str = novo preço; None = reset (volta à fórmula).
+ Sem isso, ``/preco dima200 8,50`` mudava só o menu antigo (product_settings
+ ``dima_200``) e a Loja de produtos seguia na fórmula custo+40%.
+ """
     qty = int(quantidade)
     if value is None:
         await db.set_owner_setting(f"{PRICE_PREFIX}dima:{qty}", "")
@@ -227,9 +227,9 @@ async def executar_compra(
 ) -> str:
     """Executa o pedido já debitado até um estado terminal local.
 
-    Retorna: delivered | refunded | review.
-    Repete a MESMA chave_idempotencia em 202/429/503 e em erro de rede.
-    """
+ Retorna: delivered | refunded | review.
+ Repete a MESMA chave_idempotencia em 202/429/503 e em erro de rede.
+ """
     from app.keyboards.inline import back_home
 
     order_id = int(order["id"])
@@ -244,10 +244,10 @@ async def executar_compra(
         await _send(
             bot,
             user_id,
-            "⏳ <b>Pedido em análise</b>\n"
+            "<b>Pedido em análise</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 Produto: <b>{html.escape(nome)}</b>\n"
-            f"📄 Pedido: <code>#{order_id}</code>\n\n"
+            f"Produto: <b>{html.escape(nome)}</b>\n"
+            f"Pedido: <code>#{order_id}</code>\n\n"
             "A entrega ainda não foi confirmada. Nossa equipe vai verificar "
             "e retornar o mais rápido possível. Não compre de novo antes "
             "do retorno.",
@@ -256,7 +256,7 @@ async def executar_compra(
         await _alert_owners(
             bot,
             config,
-            "🚨 <b>Produto da loja em análise (incerto)</b>\n"
+            "<b>Produto da loja em análise (incerto)</b>\n"
             f"Pedido: <code>#{order_id}</code>\n"
             f"Cliente: <code>{user_id}</code>\n"
             f"Produto: {html.escape(nome)}\n"
@@ -312,23 +312,23 @@ async def executar_compra(
                 )[:1000],
             )
             lines = [
-                "✅ <b>COMPRA CONCLUÍDA</b>",
+                "<b>COMPRA CONCLUÍDA</b>",
                 "━━━━━━━━━━━━━━━━━━━━",
-                f"📦 Produto: <b>{html.escape(str(payload.get('produto_nome') or nome))}</b>",
+                f"Produto: <b>{html.escape(str(payload.get('produto_nome') or nome))}</b>",
             ]
             if destino_txt:
                 label = "ID" if tipo_destino == "id" else "Token"
-                lines.append(f"🎮 {label}: <code>{destino_txt}</code>")
+                lines.append(f"{label}: <code>{destino_txt}</code>")
             if payload.get("id"):
-                lines.append(f"🆔 Conta: <code>{html.escape(str(payload['id']))}</code>")
+                lines.append(f"Conta: <code>{html.escape(str(payload['id']))}</code>")
             if codigo:
-                lines.append(f"🔑 Código de entrega: <code>{html.escape(codigo)}</code>")
+                lines.append(f"Código de entrega: <code>{html.escape(codigo)}</code>")
             lines += [
-                f"💰 Valor: <b>R$ {format_price(amount)}</b>",
-                f"👛 Saldo atual: <b>R$ {_brl(balance_cents)}</b>",
-                f"📄 Pedido: <code>#{order_id}</code>",
+                f"Valor: <b>R$ {format_price(amount)}</b>",
+                f"Saldo atual: <b>R$ {_brl(balance_cents)}</b>",
+                f"Pedido: <code>#{order_id}</code>",
                 "",
-                "Obrigado pela compra! 💚",
+                "Obrigado pela compra! ",
             ]
             await _send(bot, user_id, "\n".join(lines), back_home())
             try:
@@ -359,13 +359,13 @@ async def executar_compra(
             await _send(
                 bot,
                 user_id,
-                "⚠️ <b>Compra não concluída</b>\n"
+                "<b>Compra não concluída</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                f"📦 Produto: <b>{html.escape(nome)}</b>\n"
-                f"📄 Pedido: <code>#{order_id}</code>\n"
-                f"ℹ️ {motivo}\n\n"
-                f"💰 <b>R$ {format_price(amount)}</b> devolvidos ao seu saldo.\n"
-                f"👛 Saldo atual: <b>R$ {_brl(balance_cents)}</b>",
+                f"Produto: <b>{html.escape(nome)}</b>\n"
+                f"Pedido: <code>#{order_id}</code>\n"
+                f"{motivo}\n\n"
+                f"<b>R$ {format_price(amount)}</b> devolvidos ao seu saldo.\n"
+                f"Saldo atual: <b>R$ {_brl(balance_cents)}</b>",
                 back_home(),
             )
             return "refunded"
@@ -379,9 +379,9 @@ async def executar_compra(
 async def sweep_interrupted_orders(db: Database, bot, config) -> int:
     """Boot: pedido da loja em 'sending' perdeu o token (não é guardado).
 
-    Não dá para retomar nem devolver no escuro: vai para review e os donos
-    são avisados. Retorna quantos foram marcados.
-    """
+ Não dá para retomar nem devolver no escuro: vai para review e os donos
+ são avisados. Retorna quantos foram marcados.
+ """
     count = 0
     for order in await db.orders_with_status("sending", limit=100):
         if order.get("product_code") != PRODUCT_CODE:
@@ -394,7 +394,7 @@ async def sweep_interrupted_orders(db: Database, bot, config) -> int:
         await _alert_owners(
             bot,
             config,
-            "🚨 <b>Produto da loja interrompido por restart</b>\n"
+            "<b>Produto da loja interrompido por restart</b>\n"
             f"Pedido: <code>#{order['id']}</code>\n"
             f"Cliente: <code>{order['user_id']}</code>\n"
             f"Produto: {html.escape(str(meta.get('nome') or ''))}\n"

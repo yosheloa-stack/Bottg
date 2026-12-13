@@ -21,7 +21,18 @@ from app.catalog import resolve_product, resolve_products
 from app.config import DIAMOND_PACKS, Config
 from app.database import Database
 from app.owner_auth import resolve_owner_id
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from app.keyboards.inline import back_home
+
+
+def admin_panel() -> InlineKeyboardMarkup:
+    """Botão de volta ao painel guiado do dono."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="‹ Painel do dono", callback_data="own:home")]
+        ]
+    )
 from app.services.autolike import AutoLikeApi
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi
@@ -152,19 +163,19 @@ async def _save_price(
         value,
     )
     if not rp:
-        await message.answer("⚠️ Preço salvo, mas o produto não foi localizado.")
+        await message.answer("Preço salvo, mas o produto não foi localizado.")
         return
     service_line = (
-        f"\n⚠️ Serviço: <b>{rp.service_issue or 'integração não configurada'}</b>"
+        f"\nServiço: <b>{rp.service_issue or 'integração não configurada'}</b>"
         if not rp.service_ready
         else ""
     )
     await message.answer(
-        "✅ <b>PREÇO SALVO</b>\n"
+        "<b>PREÇO SALVO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 Produto: <b>{rp.title}</b>\n"
-        f"💰 Novo preço: <b>R$ {format_price(rp.price)}</b>\n"
-        f"📦 Estoque real: <b>{rp.stock_label}</b>"
+        f"Produto: <b>{rp.title}</b>\n"
+        f"Novo preço: <b>R$ {format_price(rp.price)}</b>\n"
+        f"Estoque real: <b>{rp.stock_label}</b>"
         f"{service_line}\n\n"
         "A alteração já está salva no banco desta aplicação."
     )
@@ -186,19 +197,19 @@ async def _save_stock(
         value,
     )
     if not rp:
-        await message.answer("⚠️ Estoque salvo, mas o produto não foi localizado.")
+        await message.answer("Estoque salvo, mas o produto não foi localizado.")
         return
     service_line = (
-        f"\n⚠️ Serviço: <b>{rp.service_issue or 'integração não configurada'}</b>"
+        f"\nServiço: <b>{rp.service_issue or 'integração não configurada'}</b>"
         if not rp.service_ready
         else ""
     )
     await message.answer(
-        "✅ <b>ESTOQUE SALVO</b>\n"
+        "<b>ESTOQUE SALVO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 Produto: <b>{rp.title}</b>\n"
-        f"🔢 Novo estoque: <b>{rp.stock_label}</b>\n"
-        f"💰 Preço atual: <b>R$ {format_price(rp.price)}</b>"
+        f"Produto: <b>{rp.title}</b>\n"
+        f"Novo estoque: <b>{rp.stock_label}</b>\n"
+        f"Preço atual: <b>R$ {format_price(rp.price)}</b>"
         f"{service_line}\n\n"
         "A alteração já está salva no banco desta aplicação."
     )
@@ -210,60 +221,12 @@ async def cmd_admin(message: Message, config: Config, bot: Bot) -> None:
     owner_id = await resolve_owner_id(message, bot, config)
     if owner_id is None:
         return
-    await message.answer(
-        "⚙️ <b>COMANDOS DO DONO</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "<code>/produtos</code> — diagnóstico completo\n"
-        "<code>/preco 220 0,60</code> — preço por dia Auto Like 220\n"
-        "<code>/preco 500 2,00</code> — preço por dia Auto Like 500\n"
-        "<code>/preco passe 4,00</code>\n"
-        "<code>/preco revenda 20,00</code>\n"
-        "<code>/preco aluguel 15,00</code>\n"
-        "<code>/preco dima620 25,00</code> — pacote de diamantes\n"
-        "<code>/preco snickers 5,00</code>\n"
-        "<code>/preco likes 3,00</code> — likes envio único\n"
-        "<code>/preco 2k 5,00</code> — 2000 likes\n"
-        "<code>/margem 30</code> — margem % dos presentes sobre o custo\n"
-        "<code>/precopresente ID 9,90</code> — preço fixo de um presente\n"
-        "<code>/catalogo</code> — presentes, custo e preço de venda\n"
-        "<code>/catalogoloja</code> — produtos da loja: chave, custo e venda\n"
-        "<code>/preco produto CHAVE 9,90</code> — preço de um produto da loja\n"
-        "<code>/preco produto CHAVE reset|off|on</code> — padrão/desativa/reativa\n"
-        "<code>/preco categoria dima|passe|ninja|item|pacote off|on</code>\n"
-        "<code>/saldoapi</code> — saldo da conta de produtos\n"
-        "<code>/reembolsar PEDIDO</code> — estorna ao saldo do cliente\n"
-        "<code>/concluir PEDIDO</code> — marca pedido como entregue\n"
-        "<code>/estoque 220 -1</code> — -1 = ilimitado\n"
-        "<code>/descontorevenda 20</code> — desconto em %\n"
-        "<code>/setkey ffhub CHAVE</code>\n"
-        "<code>/setkey autosystem CHAVE</code>\n"
-        "<code>/setkey likesystem CHAVE</code>\n"
-        "<code>/setkey mp ACCESS_TOKEN</code>\n"
-        "<code>/setkey passe CHAVE</code>\n"
-        "<code>/setkey ia CHAVE</code> — IA do suporte (Square Cloud)\n"
-        "<code>/binance</code> — pagamento USDT confirmado por e-mail\n"
-        "<code>/liberar</code> — liga/desliga a Hublike API\n"
-        "<code>/setkey hublike URL</code> — URL da Hublike API\n"
-        "<code>/setkey hublike_key CHAVE</code> — chave da Hublike API\n"
-        "<code>/giftcard 20</code> — gera Gift Card de R$ 20\n"
-        "<code>/giftcard 20 5</code> — gera com 5 usos\n"
-        "<code>/anuncios</code> — usar dentro do grupo de avisos\n"
-        "<code>/anuncios off</code> — desliga os avisos\n"
-        "<code>/setmenu</code> — responder uma foto/GIF/vídeo\n"
-        "<code>/setmenu reset</code> — volta ao banner padrão\n"
-        "<code>/backup</code> — backup do banco agora\n"
-        "<code>/restaurar</code> — responder um arquivo .db de backup\n\n"
-        "<b>Pagamentos</b>\n"
-        "<code>/pagamentos</code> — resumo, vencimentos e últimos pagamentos\n"
-        "<code>/pagamentos @cliente</code> — histórico do cliente\n"
-        "<code>/pagou vip @cliente 30 15,00</code> — registra e ativa VIP\n"
-        "<code>/pagou aluguel @cliente 30 25,00</code> — nova licença\n"
-        "<code>/pagou renovar 12 30 25,00</code> — renova licença #12\n\n"
-        "VIP: <code>/vip</code> · VIP2: <code>/vip2</code>\n"
-        "Auto Like manual: <code>/autolike</code>\n"
-        "Remover ID do Auto Like 500/220: <code>/removerid</code>\n"
-        "Anunciar e fixar em todos os grupos: <code>/anunciar</code>"
-    )
+    if message.chat.type != "private":
+        await message.reply("Abra o painel no privado do bot, por segurança.")
+        return
+    from app.handlers.owner_panel import open_panel
+
+    await open_panel(message)
 
 
 # ---------- Atalhos diretos de dono (sem FSM) ----------
@@ -292,7 +255,7 @@ async def cmd_set_price_direct(
     code = _resolve_product_code(parts[1])
     value = _parse_price(parts[2])
     if value is None:
-        await message.reply("⚠️ Preço inválido.")
+        await message.reply("Preço inválido.")
         return
     if code.startswith("dima_"):
         # Diamantes: um preço só, valendo na Loja de produtos e no menu
@@ -307,15 +270,15 @@ async def cmd_set_price_direct(
             qty,
         )
         await message.reply(
-            "✅ <b>PREÇO SALVO</b>\n"
+            "<b>PREÇO SALVO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 Produto: <b>{qty} Diamantes</b>\n"
-            f"💰 Novo preço: <b>R$ {format_price(value)}</b>\n"
+            f"Produto: <b>{qty} Diamantes</b>\n"
+            f"Novo preço: <b>R$ {format_price(value)}</b>\n"
             "Já vale na Loja de produtos e no menu de diamantes."
         )
         return
     if code not in config.products:
-        await message.reply("⚠️ Produto inválido.")
+        await message.reply("Produto inválido.")
         return
     await _save_price(message, db, config, code, value)
 
@@ -337,7 +300,7 @@ async def _set_loja_price(
         tipo, action = parts[2].lower(), parts[3].lower()
         await db.set_owner_setting(f"{CAT_OFF_PREFIX}{tipo}", "1" if action == "off" else "")
         await message.reply(
-            f"{'⛔' if action == 'off' else '✅'} Categoria <b>{tipo}</b> "
+            f"{'' if action == 'off' else ''} Categoria <b>{tipo}</b> "
             f"{'desativada' if action == 'off' else 'reativada'} na loja."
         )
         return
@@ -358,18 +321,18 @@ async def _set_loja_price(
             await set_dima_price(db, int(dima_match.group(1)), None)
         else:
             await db.set_owner_setting(f"{PRICE_PREFIX}{chave}", "")
-        await message.reply(f"✅ Produto <code>{html.escape(chave)}</code> voltou ao preço padrão.")
+        await message.reply(f"Produto <code>{html.escape(chave)}</code> voltou ao preço padrão.")
         return
     if action in {"off", "on"}:
         await db.set_owner_setting(f"{OFF_PREFIX}{chave}", "1" if action == "off" else "")
         await message.reply(
-            f"{'⛔' if action == 'off' else '✅'} Produto <code>{html.escape(chave)}</code> "
+            f"{'' if action == 'off' else ''} Produto <code>{html.escape(chave)}</code> "
             f"{'desativado' if action == 'off' else 'reativado'}."
         )
         return
     value = _parse_price(parts[3])
     if value is None:
-        await message.reply("⚠️ Preço inválido.")
+        await message.reply("Preço inválido.")
         return
     if dima_match:
         await set_dima_price(db, int(dima_match.group(1)), value)
@@ -380,13 +343,13 @@ async def _set_loja_price(
         products = await kasane_produtos.catalog(f"tg-{message.from_user.id}")
         product = next((p for p in products if p.chave == chave), None)
         if product is None:
-            warn = "\n⚠️ Chave não encontrada no catálogo atual (confira em /catalogoloja)."
+            warn = "\nChave não encontrada no catálogo atual (confira em /catalogoloja)."
         elif product.custo_centavos and int(value * 100) < product.custo_centavos:
-            warn = f"\n⚠️ Abaixo do custo (R$ {format_price(product.custo_centavos / 100)})."
+            warn = f"\nAbaixo do custo (R$ {format_price(product.custo_centavos / 100)})."
     except KasaneUnavailable:
-        warn = "\n⚠️ Catálogo indisponível agora; preço salvo mesmo assim."
+        warn = "\nCatálogo indisponível agora; preço salvo mesmo assim."
     await message.reply(
-        f"✅ Preço do produto <code>{html.escape(chave)}</code>: "
+        f"Preço do produto <code>{html.escape(chave)}</code>: "
         f"<b>R$ {format_price(value)}</b>{warn}"
     )
 
@@ -406,10 +369,10 @@ async def cmd_catalogo_loja(
         )
     except KasaneUnavailable as exc:
         await message.reply(
-            f"⚠️ Catálogo da loja indisponível (status {exc.status} {exc.code})."
+            f"Catálogo da loja indisponível (status {exc.status} {exc.code})."
         )
         return
-    lines = ["🛍️ <b>CATÁLOGO DA LOJA</b>", "chave · produto · custo → venda", ""]
+    lines = ["<b>CATÁLOGO DA LOJA</b>", "chave · produto · custo venda", ""]
     for product in products:
         cents = await price_cents_for(db, product, 0)
         custo = (
@@ -417,11 +380,11 @@ async def cmd_catalogo_loja(
             if product.custo_centavos
             else "sem custo"
         )
-        venda = f"<b>R$ {format_price(cents / 100)}</b>" if cents else "⛔ fora de venda"
-        flag = "⚠️ divergente · " if product.divergente else ""
+        venda = f"<b>R$ {format_price(cents / 100)}</b>" if cents else "fora de venda"
+        flag = "divergente · " if product.divergente else ""
         lines.append(
             f"{flag}<code>{html.escape(product.chave)}</code> · "
-            f"[{product.tipo}] {html.escape(product.nome)} · {custo} → {venda}"
+            f"[{product.tipo}] {html.escape(product.nome)} · {custo} {venda}"
         )
     lines += [
         "",
@@ -446,11 +409,11 @@ async def cmd_set_stock_direct(
         chave = raw_parts[2]
         value = _parse_stock(raw_parts[3])
         if value is None:
-            await message.reply("⚠️ Use <code>/estoque produto CHAVE 0</code> (desativa) ou <code>-1</code> (reativa).")
+            await message.reply("Use <code>/estoque produto CHAVE 0</code> (desativa) ou <code>-1</code> (reativa).")
             return
         await db.set_owner_setting(f"{OFF_PREFIX}{chave}", "1" if value == 0 else "")
         await message.reply(
-            f"{'⛔' if value == 0 else '✅'} Produto da loja <code>{html.escape(chave)}</code> "
+            f"{'' if value == 0 else ''} Produto da loja <code>{html.escape(chave)}</code> "
             f"{'desativado' if value == 0 else 'reativado'}."
         )
         return
@@ -464,11 +427,11 @@ async def cmd_set_stock_direct(
         return
     code = _resolve_product_code(parts[1])
     if code not in config.products:
-        await message.reply("⚠️ Produto inválido.")
+        await message.reply("Produto inválido.")
         return
     value = _parse_stock(parts[2])
     if value is None:
-        await message.reply("⚠️ Estoque inválido.")
+        await message.reply("Estoque inválido.")
         return
     await _save_stock(message, db, config, code, value)
 
@@ -488,18 +451,18 @@ async def cmd_products_status(
         (saved.get("MERCADOPAGO_ACCESS_TOKEN") or config.mp_access_token or "").strip()
     )
     lines = [
-        "🧪 <b>DIAGNÓSTICO DOS PRODUTOS</b>",
+        "<b>DIAGNÓSTICO DOS PRODUTOS</b>",
         "━━━━━━━━━━━━━━━━━━━━",
-        f"🌐 Instância: <code>{config.webhook_public_url or 'sem URL pública'}</code>",
-        f"💎 FFHub: <b>{'✅ Configurada' if ffhub_ok else '❌ Não configurada'}</b>",
-        f"💳 Mercado Pago: <b>{'✅ Configurado' if mp_ok else '❌ Não configurado'}</b>",
+        f"Instância: <code>{config.webhook_public_url or 'sem URL pública'}</code>",
+        f"FFHub: <b>{'Configurada' if ffhub_ok else 'Não configurada'}</b>",
+        f"Mercado Pago: <b>{'Configurado' if mp_ok else 'Não configurado'}</b>",
         "",
     ]
     discount = await db.get_owner_setting("RESELLER_DISCOUNT_PERCENT") or "20"
-    lines.append(f"🤝 Desconto revenda: <b>{discount}%</b>")
+    lines.append(f"Desconto revenda: <b>{discount}%</b>")
     gift_markup = await db.get_owner_setting("GIFT_MARKUP_PERCENT") or "30"
     lines.append(
-        f"🎁 Presentes: margem <b>{gift_markup}%</b> sobre o custo "
+        f"Presentes: margem <b>{gift_markup}%</b> sobre o custo "
         "(detalhes em <code>/catalogo</code>)"
     )
     lines.append("")
@@ -520,7 +483,7 @@ async def cmd_products_status(
             continue
         lines.extend(
             [
-                f"📦 <b>{rp.title}</b>",
+                f"<b>{rp.title}</b>",
                 f"• Código: <code>{code}</code>",
                 f"• Preço: <b>R$ {format_price(rp.price)}</b>",
                 f"• Estoque real: <b>{rp.stock_label}</b>",
@@ -556,16 +519,16 @@ async def cmd_reseller_discount(
     try:
         value = Decimal(parts[1].replace(",", "."))
     except (InvalidOperation, ValueError):
-        await message.reply("⚠️ Percentual inválido.")
+        await message.reply("Percentual inválido.")
         return
     if value < 0 or value > 80:
-        await message.reply("⚠️ Use um desconto entre 0 e 80%.")
+        await message.reply("Use um desconto entre 0 e 80%.")
         return
 
     value = value.quantize(Decimal("0.01"))
     await db.set_owner_setting("RESELLER_DISCOUNT_PERCENT", str(value))
     await message.reply(
-        "✅ <b>DESCONTO DE REVENDA ATUALIZADO</b>\n"
+        "<b>DESCONTO DE REVENDA ATUALIZADO</b>\n"
         f"Novo desconto automático: <b>{value}%</b>"
     )
 
@@ -588,7 +551,7 @@ async def cmd_setkey(
         return
     if message.chat.type != "private":
         await message.reply(
-            "🔐 Por segurança, envie <code>/setkey</code> somente no privado do bot."
+            "Por segurança, envie <code>/setkey</code> somente no privado do bot."
         )
         return
 
@@ -624,7 +587,7 @@ async def cmd_setkey(
     }
     key = mapping.get(alias)
     if not key or not value:
-        await message.reply("⚠️ Tipo de chave inválido.")
+        await message.reply("Tipo de chave inválido.")
         return
 
     await db.set_owner_setting(key, value)
@@ -653,7 +616,7 @@ async def cmd_setkey(
         pass
     await message.bot.send_message(
         message.chat.id,
-        "✅ <b>Chave atualizada e aplicada.</b>\n"
+        "<b>Chave atualizada e aplicada.</b>\n"
         "O valor enviado foi removido da conversa quando possível."
     )
 
@@ -664,10 +627,10 @@ async def cmd_setkey(
             [{"role": "user", "content": "Responda apenas: ok"}], max_tokens=10
         )
         if result.ok:
-            text = f"🤖 IA testada e funcionando (chave {masked})."
+            text = f"IA testada e funcionando (chave {masked})."
         else:
             text = (
-                f"⚠️ A Square Cloud recusou a chave {masked}: <code>{result.error}</code>\n"
+                f"A Square Cloud recusou a chave {masked}: <code>{result.error}</code>\n"
                 "Use uma API key com o escopo <code>ai:chat</code> e sem nenhuma "
                 "aplicação marcada em Recursos."
             )
@@ -690,9 +653,9 @@ async def cmd_giftcard(
             return
         ok = await db.revoke_gift_card(parts[2])
         await message.reply(
-            "✅ Gift Card revogado."
+            "Gift Card revogado."
             if ok
-            else "⚠️ Gift Card não encontrado."
+            else "Gift Card não encontrado."
         )
         return
 
@@ -702,15 +665,15 @@ async def cmd_giftcard(
             return
         card = await db.get_gift_card(parts[2])
         if not card:
-            await message.reply("⚠️ Gift Card não encontrado.")
+            await message.reply("Gift Card não encontrado.")
             return
         await message.reply(
-            "🎁 <b>GIFT CARD</b>\n"
+            "<b>GIFT CARD</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🔑 Código: <code>{card['code']}</code>\n"
-            f"💰 Valor: <b>R$ {format_price(int(card['amount_cents']) / 100)}</b>\n"
-            f"♻️ Usos: <b>{card['uses_count']}/{card['max_uses']}</b>\n"
-            f"📌 Status: <b>{'Ativo' if int(card['is_active']) else 'Revogado'}</b>"
+            f"Código: <code>{card['code']}</code>\n"
+            f"Valor: <b>R$ {format_price(int(card['amount_cents']) / 100)}</b>\n"
+            f"Usos: <b>{card['uses_count']}/{card['max_uses']}</b>\n"
+            f"Status: <b>{'Ativo' if int(card['is_active']) else 'Revogado'}</b>"
         )
         return
 
@@ -724,7 +687,7 @@ async def cmd_giftcard(
 
     value = _parse_price(parts[1])
     if value is None:
-        await message.reply("⚠️ Valor inválido.")
+        await message.reply("Valor inválido.")
         return
 
     max_uses = 1
@@ -732,10 +695,10 @@ async def cmd_giftcard(
         try:
             max_uses = int(parts[2])
         except ValueError:
-            await message.reply("⚠️ Quantidade de usos inválida.")
+            await message.reply("Quantidade de usos inválida.")
             return
         if not 1 <= max_uses <= 1000:
-            await message.reply("⚠️ Use entre 1 e 1000 usos.")
+            await message.reply("Use entre 1 e 1000 usos.")
             return
 
     alphabet = string.ascii_uppercase + string.digits
@@ -749,7 +712,7 @@ async def cmd_giftcard(
         if not await db.get_gift_card(code):
             break
     else:
-        await message.reply("⚠️ Não consegui gerar um código único agora.")
+        await message.reply("Não consegui gerar um código único agora.")
         return
 
     amount_cents = int((value * 100).to_integral_value())
@@ -760,11 +723,11 @@ async def cmd_giftcard(
         max_uses=max_uses,
     )
     await message.reply(
-        "🎁 <b>GIFT CARD GERADO</b>\n"
+        "<b>GIFT CARD GERADO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔑 <code>{code}</code>\n"
-        f"💰 Valor: <b>R$ {format_price(value)}</b>\n"
-        f"♻️ Usos: <b>{max_uses}</b>\n\n"
+        f"<code>{code}</code>\n"
+        f"Valor: <b>R$ {format_price(value)}</b>\n"
+        f"Usos: <b>{max_uses}</b>\n\n"
         "O cliente pode usar:\n"
         f"<code>/resgatar {code}</code>"
     )
@@ -787,14 +750,14 @@ async def cmd_announcements_group(
     if action in {"off", "desligar", "disable"}:
         await db.set_owner_setting("ANNOUNCEMENT_CHAT_ID", "")
         await db.set_owner_setting("ANNOUNCEMENT_THREAD_ID", "")
-        await message.reply("✅ Avisos públicos desativados.")
+        await message.reply("Avisos públicos desativados.")
         return
 
     if action in {"status", "ver"}:
         chat_id = await db.get_owner_setting("ANNOUNCEMENT_CHAT_ID")
         thread_id = await db.get_owner_setting("ANNOUNCEMENT_THREAD_ID")
         await message.reply(
-            "📣 <b>GRUPO DE ANÚNCIOS</b>\n"
+            "<b>GRUPO DE ANÚNCIOS</b>\n"
             f"Chat: <code>{chat_id or 'não configurado'}</code>\n"
             f"Tópico: <code>{thread_id or '—'}</code>"
         )
@@ -802,7 +765,7 @@ async def cmd_announcements_group(
 
     if message.chat.type not in {"group", "supergroup"}:
         await message.reply(
-            "📣 Envie <code>/anuncios</code> dentro do grupo onde quer receber "
+            "Envie <code>/anuncios</code> dentro do grupo onde quer receber "
             "os avisos de compras e envios."
         )
         return
@@ -814,7 +777,7 @@ async def cmd_announcements_group(
         str(thread_id) if thread_id is not None else "",
     )
     await message.reply(
-        "✅ <b>GRUPO DE ANÚNCIOS CONFIGURADO</b>\n\n"
+        "<b>GRUPO DE ANÚNCIOS CONFIGURADO</b>\n\n"
         "Compras confirmadas e envios de Auto Like serão publicados aqui "
         "com o botão <b>Adquirir</b>."
     )
@@ -835,7 +798,7 @@ async def cmd_set_menu_media(
     action = parts[1].strip().lower() if len(parts) > 1 else ""
     if action in {"reset", "padrao", "padrão"}:
         await db.set_owner_setting("MENU_MEDIA", "")
-        await message.reply("✅ Mídia do menu voltou ao padrão.")
+        await message.reply("Mídia do menu voltou ao padrão.")
         return
 
     replied = message.reply_to_message
@@ -859,12 +822,12 @@ async def cmd_set_menu_media(
         label = "foto"
 
     if not media:
-        await message.reply("⚠️ Responda uma foto, GIF ou vídeo válido.")
+        await message.reply("Responda uma foto, GIF ou vídeo válido.")
         return
 
     await db.set_owner_setting("MENU_MEDIA", media)
     await message.reply(
-        f"✅ <b>{label.capitalize()} do menu atualizado.</b>\n"
+        f"<b>{label.capitalize()} do menu atualizado.</b>\n"
         "O próximo <code>/start</code> já usa essa mídia."
     )
 
@@ -882,15 +845,15 @@ async def cb_stats(query: CallbackQuery, config: Config, db: Database) -> None:
     pending = await db.count_orders("pending")
     failed = await db.count_orders("failed")
     text = (
-        "📊 <b>Estatísticas</b>\n"
+        "<b>Estatísticas</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 Usuários: <b>{users}</b>\n"
-        f"💎 VIPs ativos: <b>{vips}</b>\n"
-        f"🔥 VIP2 ativos: <b>{vip2s}</b>\n"
-        f"🧾 Pedidos totais: <b>{total}</b>\n"
-        f"✅ Entregues: <b>{delivered}</b>\n"
-        f"⏳ Pendentes: <b>{pending}</b>\n"
-        f"⚠️ Falhas: <b>{failed}</b>"
+        f"Usuários: <b>{users}</b>\n"
+        f"VIPs ativos: <b>{vips}</b>\n"
+        f"VIP2 ativos: <b>{vip2s}</b>\n"
+        f"Pedidos totais: <b>{total}</b>\n"
+        f"Entregues: <b>{delivered}</b>\n"
+        f"Pendentes: <b>{pending}</b>\n"
+        f"Falhas: <b>{failed}</b>"
     )
     await edit_screen(query, text, admin_panel())
     await query.answer()
@@ -904,18 +867,18 @@ async def cb_estoque(query: CallbackQuery, config: Config, passe: PasseApi) -> N
     await query.answer("Consultando estoque...")
     result = await passe.estoque()
     if not result.ok:
-        text = "📦 <b>Estoque Passe (API)</b>\n\n⚠️ Não foi possível consultar."
+        text = "<b>Estoque Passe (API)</b>\n\nNão foi possível consultar."
     else:
         d = result.data if isinstance(result.data, dict) else {}
         passes = d.get("passes") or d.get("disponivel") or d.get("estoque") or "?"
         diamonds = d.get("diamonds") or d.get("diamantes") or "?"
         accounts = d.get("contas") or d.get("accounts") or "?"
         text = (
-            "📦 <b>Estoque Passe (API)</b>\n"
+            "<b>Estoque Passe (API)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🎟️ Passes disponíveis: <b>{passes}</b>\n"
-            f"💎 Diamantes: <b>{diamonds}</b>\n"
-            f"👤 Contas: <b>{accounts}</b>"
+            f"Passes disponíveis: <b>{passes}</b>\n"
+            f"Diamantes: <b>{diamonds}</b>\n"
+            f"Contas: <b>{accounts}</b>"
         )
     await edit_screen(query, text, admin_panel())
 
@@ -930,7 +893,7 @@ async def cb_broadcast_start(
     await state.set_state(AdminBroadcast.waiting_message)
     await edit_screen(
         query,
-        "📢 <b>Broadcast</b>\n\n"
+        "<b>Broadcast</b>\n\n"
         "Envie a mensagem que será disparada para todos os usuários.\n"
         "Use /cancel para abortar.",
         back_home(),
@@ -946,7 +909,7 @@ async def broadcast_send(
         return
     await state.clear()
     user_ids = await db.all_user_ids()
-    await message.answer(f"📤 Enviando para {len(user_ids)} usuários...")
+    await message.answer(f"Enviando para {len(user_ids)} usuários...")
 
     sent, failed = 0, 0
     for uid in user_ids:
@@ -958,6 +921,6 @@ async def broadcast_send(
         await asyncio.sleep(0.05)
 
     await message.answer(
-        f"✅ Broadcast concluído.\nEnviados: <b>{sent}</b> · Falhas: <b>{failed}</b>",
+        f"Broadcast concluído.\nEnviados: <b>{sent}</b> · Falhas: <b>{failed}</b>",
         reply_markup=admin_panel(),
     )

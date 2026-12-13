@@ -57,27 +57,27 @@ async def cmd_owner_autolike(
 ) -> None:
     owner_id = await resolve_owner_id(message, bot, config)
     if owner_id is None:
-        await message.reply("🔒 <b>Comando exclusivo dos donos.</b>")
+        await message.reply("<b>Comando exclusivo dos donos.</b>")
         return
 
     args = (command.args or "").split()
     if not args:
         await message.reply(
-            "🔥 <b>AUTO LIKE 500/1000 • DONO</b>\n"
+            "<b>AUTO LIKE 500/1000 • DONO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Ativar:\n"
-            "<code>/autolike UID DIAS REGIÃO</code>\n\n"
+            "<code>/autolike ID DIAS REGIÃO</code>\n\n"
             "Exemplo:\n"
             "<code>/autolike 813856263 7 BR</code>\n"
             "Região (opcional, padrão BR): BR, IND, US, NA, SAC, ME, ID, TH, VN, SG, PK, BD, TW, RU, EU\n\n"
             "Gerenciar:\n"
             "<code>/autolike list</code>\n"
-            "<code>/autolike status UID</code>\n"
-            "<code>/autolike cancel UID</code>\n"
+            "<code>/autolike status ID</code>\n"
+            "<code>/autolike cancel ID</code>\n"
             "<code>/removerid</code> — remover ID do 500 e 220\n\n"
-            "✅ 1 envio por dia pela FFHub\n"
-            "✅ aproximadamente 500 a 1.000 likes por envio\n"
-            "✅ horário fixo: 04:10 da manhã"
+            "1 envio por dia pela FFHub\n"
+            "aproximadamente 500 a 1.000 likes por envio\n"
+            "horário fixo: 04:10 da manhã"
         )
         return
 
@@ -86,10 +86,10 @@ async def cmd_owner_autolike(
     if action in {"list", "lista"}:
         subs = await db.active_ffhub_autolikes_with_stats(limit=50)
         if not subs:
-            await message.reply("🔥 <b>Auto Likes ativos</b>\n\nNenhum ativo.")
+            await message.reply("<b>Auto Likes ativos</b>\n\nNenhum ativo.")
             return
 
-        lines = ["🔥 <b>AUTO LIKES ATIVOS</b>", "━━━━━━━━━━━━━━━━━━━━"]
+        lines = ["<b>AUTO LIKES ATIVOS</b>", "━━━━━━━━━━━━━━━━━━━━"]
         for sub in subs:
             done = int(sub.get("sends_done") or 0)
             total = int(sub.get("days_total") or 0)
@@ -98,12 +98,12 @@ async def cmd_owner_autolike(
             nick = html.escape(str(sub.get("nickname") or "Jogador"))
             lines.extend(
                 [
-                    f"👤 <b>{nick}</b>",
-                    f"🆔 <code>{sub['game_id']}</code>",
-                    f"📆 Envios: <b>{done}/{total}</b>",
-                    f"❤️ Total enviado: <b>+{total_sent}</b>",
-                    f"📈 Último envio: <b>+{int(last_sent or 0)}</b>",
-                    f"⏰ Próximo: <b>{_fmt_time(sub.get('next_send_at'))}</b>",
+                    f"<b>{nick}</b>",
+                    f"<code>{sub['game_id']}</code>",
+                    f"Envios: <b>{done}/{total}</b>",
+                    f"Total enviado: <b>+{total_sent}</b>",
+                    f"Último envio: <b>+{int(last_sent or 0)}</b>",
+                    f"Próximo: <b>{_fmt_time(sub.get('next_send_at'))}</b>",
                     "",
                 ]
             )
@@ -112,17 +112,17 @@ async def cmd_owner_autolike(
 
     if action in {"status", "ver"}:
         if len(args) < 2:
-            await message.reply("Use: <code>/autolike status UID</code>")
+            await message.reply("Use: <code>/autolike status ID</code>")
             return
 
         uid = clean_game_id(args[1])
         if not _valid_uid(uid):
-            await message.reply("⚠️ UID inválido.")
+            await message.reply("ID inválido.")
             return
 
         sub = await db.get_ffhub_autolike_status(uid)
         if not sub:
-            await message.reply("ℹ️ Nenhum Auto Like encontrado para esse UID.")
+            await message.reply("Nenhum Auto Like encontrado para esse ID.")
             return
 
         done = int(sub.get("sends_done") or 0)
@@ -132,31 +132,31 @@ async def cmd_owner_autolike(
         last_sent = int(sub.get("last_likes_sent") or 0)
         nick = html.escape(str(sub.get("nickname") or "Jogador"))
         status_label = {
-            "active": "🟢 Ativo",
-            "completed": "✅ Concluído",
-            "cancelled": "⛔ Cancelado",
+            "active": "Ativo",
+            "completed": "Concluído",
+            "cancelled": "Cancelado",
         }.get(str(sub.get("status")), str(sub.get("status") or "—"))
 
         lines = [
-            "🔥 <b>STATUS DO AUTO LIKE</b>",
+            "<b>STATUS DO AUTO LIKE</b>",
             "━━━━━━━━━━━━━━━━━━━━",
-            f"👤 Nick: <b>{nick}</b>",
-            f"🆔 UID: <code>{uid}</code>",
-            f"📌 Status: <b>{status_label}</b>",
-            f"📆 Envios: <b>{done}/{total}</b>",
-            f"⌛ Restantes: <b>{remaining}</b>",
-            f"❤️ Total enviado: <b>+{total_sent}</b>",
-            f"📈 Último envio: <b>+{last_sent}</b>",
+            f"Nick: <b>{nick}</b>",
+            f"ID: <code>{uid}</code>",
+            f"Status: <b>{status_label}</b>",
+            f"Envios: <b>{done}/{total}</b>",
+            f"Restantes: <b>{remaining}</b>",
+            f"Total enviado: <b>+{total_sent}</b>",
+            f"Último envio: <b>+{last_sent}</b>",
         ]
         if sub.get("last_likes_before") is not None:
-            lines.append(f"📊 Likes antes: <b>{sub['last_likes_before']}</b>")
+            lines.append(f"Likes antes: <b>{sub['last_likes_before']}</b>")
         if sub.get("last_likes_after") is not None:
-            lines.append(f"📊 Likes depois: <b>{sub['last_likes_after']}</b>")
+            lines.append(f"Likes depois: <b>{sub['last_likes_after']}</b>")
         if sub.get("status") == "active":
             lines.append(
-                f"⏰ Próximo envio: <b>{_fmt_time(sub.get('next_send_at'))}</b>"
+                f"Próximo envio: <b>{_fmt_time(sub.get('next_send_at'))}</b>"
             )
-        lines.append(f"🕒 Cadastrado: <b>{_fmt_time(sub.get('created_at'))}</b>")
+        lines.append(f"Cadastrado: <b>{_fmt_time(sub.get('created_at'))}</b>")
 
         await message.reply("\n".join(lines))
         return
@@ -164,12 +164,12 @@ async def cmd_owner_autolike(
     if action in {"cancel", "cancelar", "del", "remove"}:
         if len(args) < 2:
             await message.reply(
-                "Use: <code>/autolike cancel UID</code>"
+                "Use: <code>/autolike cancel ID</code>"
             )
             return
         uid = clean_game_id(args[1])
         if not _valid_uid(uid):
-            await message.reply("⚠️ UID inválido.")
+            await message.reply("ID inválido.")
             return
 
         removed = await db.cancel_autolike_by_uid(uid)
@@ -179,14 +179,14 @@ async def cmd_owner_autolike(
     uid = clean_game_id(args[0])
     if not _valid_uid(uid):
         await message.reply(
-            "⚠️ UID inválido.\n"
-            "Use: <code>/autolike UID DIAS</code>"
+            "ID inválido.\n"
+            "Use: <code>/autolike ID DIAS</code>"
         )
         return
 
     if len(args) < 2:
         await message.reply(
-            "⚠️ Informe a quantidade de dias.\n"
+            "Informe a quantidade de dias.\n"
             "Exemplo: <code>/autolike 813856263 7</code>"
         )
         return
@@ -194,24 +194,24 @@ async def cmd_owner_autolike(
     try:
         days = int(args[1])
     except ValueError:
-        await message.reply("⚠️ A quantidade de dias precisa ser um número.")
+        await message.reply("A quantidade de dias precisa ser um número.")
         return
 
     if not 1 <= days <= 365:
-        await message.reply("⚠️ Use entre <b>1 e 365 dias</b>.")
+        await message.reply("Use entre <b>1 e 365 dias</b>.")
         return
 
     region = args[2].upper() if len(args) >= 3 else "BR"
     if region not in REGIONS:
         await message.reply(
-            "⚠️ Região inválida. Use uma destas siglas:\n"
+            "Região inválida. Use uma destas siglas:\n"
             + ", ".join(REGIONS)
         )
         return
 
     if not ffhub_shop.configured:
         await message.reply(
-            "⚠️ <b>FFHub não configurada.</b>\n"
+            "<b>FFHub não configurada.</b>\n"
             "Configure a FFHub no painel do dono antes de ativar."
         )
         return
@@ -239,14 +239,14 @@ async def cmd_owner_autolike(
 
     if not created:
         extra = (
-            "\n📣 <b>Notificações deste Auto Like vinculadas a este grupo.</b>"
+            "\n<b>Notificações deste Auto Like vinculadas a este grupo.</b>"
             if notify_chat_id is not None
             else ""
         )
         await message.reply(
-            "ℹ️ <b>Esse UID já possui Auto Like ativo.</b>\n\n"
-            f"🆔 UID: <code>{uid}</code>\n"
-            f"📄 Assinatura: <code>#{sub_id}</code>"
+            "<b>Esse ID já possui Auto Like ativo.</b>\n\n"
+            f"ID: <code>{uid}</code>\n"
+            f"Assinatura: <code>#{sub_id}</code>"
             f"{extra}\n\n"
             f"Use <code>/autolike status {uid}</code> para consultar."
         )
@@ -255,9 +255,9 @@ async def cmd_owner_autolike(
     sub = await db.get_ffhub_autolike_status(uid)
 
     footer = (
-        "📣 As entregas também serão avisadas neste grupo."
+        "As entregas também serão avisadas neste grupo."
         if notify_chat_id is not None
-        else "📩 As entregas serão avisadas no privado."
+        else "As entregas serão avisadas no privado."
     )
     await send_fancy(
         bot,
@@ -291,27 +291,27 @@ def _plan_label(sub: dict) -> str:
 
 def _removed_text(uid: str, removed: list[dict]) -> str:
     if not removed:
-        return "ℹ️ Esse UID não está cadastrado em nenhum Auto Like ativo (500 ou 220)."
+        return "Esse ID não está cadastrado em nenhum Auto Like ativo (500 ou 220)."
     plans = ", ".join(sorted({f"Auto Like {_plan_label(s)}" for s in removed}))
     return (
-        "✅ <b>ID removido do Auto Like</b>\n"
+        "<b>ID removido do Auto Like</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🆔 UID: <code>{uid}</code>\n"
-        f"📦 Plano: <b>{plans}</b>\n\n"
-        "⛔ Esse ID não recebe mais likes automáticos."
+        f"ID: <code>{uid}</code>\n"
+        f"Plano: <b>{plans}</b>\n\n"
+        "Esse ID não recebe mais likes automáticos."
     )
 
 
 async def _removal_menu(db: Database) -> tuple[str, InlineKeyboardMarkup | None]:
     subs = await db.active_autolikes_all(limit=90)
     if not subs:
-        return "🗑 <b>REMOVER ID DO AUTO LIKE</b>\n\nNenhum ID ativo no 500 ou 220.", None
+        return "<b>REMOVER ID DO AUTO LIKE</b>\n\nNenhum ID ativo no 500 ou 220.", None
 
     lines = [
-        "🗑 <b>REMOVER ID DO AUTO LIKE</b>",
+        "<b>REMOVER ID DO AUTO LIKE</b>",
         "━━━━━━━━━━━━━━━━━━━━",
         "Toque no ID que deseja remover.",
-        "Ou use: <code>/removerid UID</code>",
+        "Ou use: <code>/removerid ID</code>",
         "",
     ]
     rows = []
@@ -325,7 +325,7 @@ async def _removal_menu(db: Database) -> tuple[str, InlineKeyboardMarkup | None]
             + (f" · {html.escape(nick)}" if nick else "")
             + f" · {done}/{total}"
         )
-        label = f"❌ {plan} · {sub['game_id']}"
+        label = f"{plan} · {sub['game_id']}"
         if nick:
             label += f" · {nick[:16]}"
         rows.append(
@@ -345,14 +345,14 @@ async def cmd_remove_autolike_id(
 ) -> None:
     owner_id = await resolve_owner_id(message, bot, config)
     if owner_id is None:
-        await message.reply("🔒 <b>Comando exclusivo dos donos.</b>")
+        await message.reply("<b>Comando exclusivo dos donos.</b>")
         return
 
     arg = (command.args or "").strip()
     if arg:
         uid = clean_game_id(arg.split()[0])
         if not _valid_uid(uid):
-            await message.reply("⚠️ UID inválido.")
+            await message.reply("ID inválido.")
             return
         removed = await db.cancel_autolike_by_uid(uid)
         await message.reply(_removed_text(uid, removed))
@@ -405,16 +405,16 @@ async def cb_remove_autolike_id(
     if action == "ask":
         await call.answer()
         await call.message.edit_text(
-            "⚠️ <b>Confirmar remoção?</b>\n\n"
-            f"📦 Plano: <b>Auto Like {_plan_label(sub)}</b>\n"
-            f"🆔 UID: <code>{sub['game_id']}</code>\n"
-            f"📆 Envios: <b>{int(sub.get('sends_done') or 0)}/{int(sub.get('days_total') or 0)}</b>\n\n"
+            "<b>Confirmar remoção?</b>\n\n"
+            f"Plano: <b>Auto Like {_plan_label(sub)}</b>\n"
+            f"ID: <code>{sub['game_id']}</code>\n"
+            f"Envios: <b>{int(sub.get('sends_done') or 0)}/{int(sub.get('days_total') or 0)}</b>\n\n"
             "Depois de remover, esse ID para de receber likes.",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
-                            text="✅ Sim, remover",
+                            text="Sim, remover",
                             callback_data=f"alrm:do:{sub_id}",
                         ),
                         InlineKeyboardButton(

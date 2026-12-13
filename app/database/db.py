@@ -1924,7 +1924,7 @@ class Database:
         """Cria Auto-Like FFHub manual do dono sem precisar de pedido/PIX.
 
         Retorna (subscription_id, created). Se já existir uma assinatura ativa
-        para o mesmo UID, não duplica os envios.
+        para o mesmo ID, não duplica os envios.
         """
         now = int(time.time())
         days_total = max(1, int(days_total))
@@ -2076,7 +2076,7 @@ class Database:
         return rows
 
     async def cancel_autolike_by_uid(self, game_id: str) -> list[dict[str, Any]]:
-        """Remove o UID do Auto Like 500 e do 220. Retorna as assinaturas encerradas."""
+        """Remove o ID do Auto Like 500 e do 220. Retorna as assinaturas encerradas."""
         return await self._cancel_autolikes_where("game_id = ?", (str(game_id),))
 
     async def cancel_autolike_subscription(
@@ -2087,7 +2087,7 @@ class Database:
     async def get_ffhub_autolike_status(
         self, game_id: str
     ) -> Optional[dict[str, Any]]:
-        """Retorna a assinatura mais recente do UID com totais e última entrega."""
+        """Retorna a assinatura mais recente do ID com totais e última entrega."""
         async with self.db.execute(
             """
             SELECT

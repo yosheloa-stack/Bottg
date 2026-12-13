@@ -76,9 +76,9 @@ class DeliveryService:
     async def fulfill_order(self, order_id: int) -> bool:
         """Entrega o pedido. Retorna True se entregue com sucesso.
 
-        Idempotente: se já entregue, retorna True sem reenviar. Um pedido é
-        processado por vez, para não entregar (ou anunciar) em dobro.
-        """
+ Idempotente: se já entregue, retorna True sem reenviar. Um pedido é
+ processado por vez, para não entregar (ou anunciar) em dobro.
+ """
         lock = self._locks.setdefault(int(order_id), asyncio.Lock())
         async with lock:
             return await self._fulfill_order(int(order_id))
@@ -140,27 +140,27 @@ class DeliveryService:
             days = int(order.get("plan_days") or product.days or 0)
             if product.delivery == "likesystem_2k":
                 prompt = (
-                    "✅ <b>Pagamento confirmado!</b>\n\n"
-                    "❤️ Seus <b>2.000 likes</b> estão prontos para envio.\n\n"
-                    "Agora envie somente o <b>UID</b> da conta que vai receber "
+                    "<b>Pagamento confirmado!</b>\n\n"
+                    "Seus <b>2.000 likes</b> estão prontos para envio.\n\n"
+                    "Agora envie somente o <b>ID</b> da conta que vai receber "
                     "os likes."
                 )
             elif product.delivery == "ffhub_like_once":
                 prompt = texts.LIKE2_SINGLE_ASK_ID
             elif product.delivery == "autosystem_autolike":
                 prompt = (
-                    "✅ <b>Pagamento confirmado!</b>\n\n"
-                    "❤️ Seu <b>Auto Like 220</b> está liberado.\n"
-                    f"📆 Período: <b>{days} dias</b>\n\n"
-                    "Agora envie somente o <b>UID</b> da conta que vai receber "
+                    "<b>Pagamento confirmado!</b>\n\n"
+                    "Seu <b>Auto Like 220</b> está liberado.\n"
+                    f"Período: <b>{days} dias</b>\n\n"
+                    "Agora envie somente o <b>ID</b> da conta que vai receber "
                     "os likes."
                 )
             else:
                 prompt = (
-                    "✅ <b>Pagamento confirmado!</b>\n\n"
-                    "💎 Seu <b>Auto Like 500</b> está liberado.\n"
-                    f"📆 Período: <b>{days} dias</b>\n\n"
-                    "Agora envie somente o <b>UID</b> da conta que vai receber "
+                    "<b>Pagamento confirmado!</b>\n\n"
+                    "Seu <b>Auto Like 500</b> está liberado.\n"
+                    f"Período: <b>{days} dias</b>\n\n"
+                    "Agora envie somente o <b>ID</b> da conta que vai receber "
                     "os likes."
                 )
             try:
@@ -171,7 +171,7 @@ class DeliveryService:
                 )
             except Exception:  # noqa: BLE001
                 logger.exception(
-                    "Falha ao solicitar UID do pedido %s", order_id
+                    "Falha ao solicitar ID do pedido %s", order_id
                 )
             return True
 
@@ -192,10 +192,10 @@ class DeliveryService:
                 await self.db.update_order_status(order_id, "delivered")
                 await self.bot.send_message(
                     int(order["user_id"]),
-                    "✅ <b>SALDO ADICIONADO</b>\n"
+                    "<b>SALDO ADICIONADO</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💰 Crédito: <b>R$ {format_price(amount)}</b>\n"
-                    f"👛 Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>",
+                    f"Crédito: <b>R$ {format_price(amount)}</b>\n"
+                    f"Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>",
                     reply_markup=back_home(),
                 )
                 return True
@@ -213,7 +213,7 @@ class DeliveryService:
                 await self.db.update_order_status(order_id, "delivered")
                 await self.bot.send_message(
                     int(order["user_id"]),
-                    "🤝 <b>REVENDA ATIVADA!</b>\n"
+                    "<b>REVENDA ATIVADA!</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
                     "Sua conta agora recebe automaticamente os preços de "
                     "revendedor nos produtos elegíveis.\n\n"
@@ -300,11 +300,11 @@ class DeliveryService:
                 )
                 await self.bot.send_message(
                     int(order["user_id"]),
-                    "🤖 <b>ALUGUEL CONFIRMADO!</b>\n"
+                    "<b>ALUGUEL CONFIRMADO!</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📆 Período: <b>{days} dias</b>\n"
-                    "👥 Licença: <b>1 grupo</b>\n"
-                    f"📄 Código da licença: <code>#{rental_id}</code>\n\n"
+                    f"Período: <b>{days} dias</b>\n"
+                    "Licença: <b>1 grupo</b>\n"
+                    f"Código da licença: <code>#{rental_id}</code>\n\n"
                     "Agora toque no botão abaixo, escolha o seu grupo e adicione "
                     "o Aurora System. A licença será vinculada automaticamente.\n\n"
                     "Se o Telegram não enviar a ativação sozinho, use no grupo:\n"
@@ -388,7 +388,7 @@ class DeliveryService:
             try:
                 await self.bot.send_message(
                     admin_id,
-                    f"🚨 <b>Entrega falhou</b>\n"
+                    f"<b>Entrega falhou</b>\n"
                     f"Pedido #{order['id']}\n"
                     f"Usuário: <code>{order['user_id']}</code>\n"
                     f"Produto: {order['product_code']}\n"

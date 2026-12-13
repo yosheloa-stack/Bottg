@@ -44,7 +44,7 @@ class AutoSystemLikesApi:
         days: int,
         quantity: int = 220,
     ) -> LikesApiResult:
-        """Cadastra UID no Auto Like diário da AutoSystem."""
+        """Cadastra ID no Auto Like diário da AutoSystem."""
         if not self.enabled:
             return LikesApiResult(
                 ok=False,
@@ -140,7 +140,7 @@ class AutoSystemLikesApi:
         """Envia likes com tolerância a respostas cortadas pelo provedor.
 
         Se a resposta vier truncada e ilegível, tenta mais uma vez. Como a API
-        tem cooldown por UID, uma segunda chamada não duplica o envio: se ela
+        tem cooldown por ID, uma segunda chamada não duplica o envio: se ela
         responder "aguardando", o primeiro envio provavelmente foi entregue.
         """
         first = await self._send_like_once(uid, quantity)

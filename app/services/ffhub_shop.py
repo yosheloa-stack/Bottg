@@ -432,7 +432,7 @@ def failure_kind(result: FFHubResult) -> str:
     """Classifica a falha para decidir reembolso/nova tentativa.
 
     - ``config``: chave ausente/recusada ou saldo da loja insuficiente.
-    - ``invalid``: dados do cliente inválidos (UID/token).
+    - ``invalid``: dados do cliente inválidos (ID/token).
     - ``forbidden``: operação bloqueada.
     - ``not_found``: item/pedido inexistente.
     - ``unavailable``: produto indisponível.
@@ -478,7 +478,7 @@ def failure_is_safe_to_refund(result: FFHubResult) -> bool:
     }
 
 
-def public_error(result: FFHubResult, *, field: str = "UID") -> str:
+def public_error(result: FFHubResult, *, field: str = "ID") -> str:
     """Mensagem formal para o cliente, sem nenhum detalhe da integração."""
     kind = failure_kind(result)
     if kind == "invalid":
@@ -487,7 +487,7 @@ def public_error(result: FFHubResult, *, field: str = "UID") -> str:
                 "O token informado é inválido ou expirou. "
                 "Gere um novo token e tente novamente."
             )
-        return "O UID informado é inválido ou não pôde ser localizado."
+        return "O ID informado é inválido ou não pôde ser localizado."
     if kind == "forbidden":
         return "Esta operação não é permitida para a conta informada."
     if kind == "not_found":

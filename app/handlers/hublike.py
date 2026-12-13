@@ -29,12 +29,12 @@ async def cmd_liberar(
 
     owner_id = await resolve_owner_id(message, message.bot, config)
     if owner_id is None:
-        await message.reply("🔒 Esse comando é só do dono.")
+        await message.reply("Esse comando é só do dono.")
         return
 
     if not hublike_api.configured:
         await message.reply(
-            "⚠️ Hublike não configurada.\n"
+            "Hublike não configurada.\n"
             "Use <code>/setkey hublike URL</code> pra definir a URL."
         )
         return
@@ -46,14 +46,14 @@ async def cmd_liberar(
 
     if now_enabled:
         await message.reply(
-            "✅ <b>Hublike LIGADA</b>\n\n"
+            "<b>Hublike LIGADA</b>\n\n"
             f"URL: <code>{hublike_api.base_url}</code>\n"
             "O bot agora pode usar a Hublike API."
         )
         logger.info("Hublike LIGADA pelo dono %s", owner_id)
     else:
         await message.reply(
-            "⛔ <b>Hublike DESLIGADA</b>\n\n"
+            "<b>Hublike DESLIGADA</b>\n\n"
             "O bot não vai mais usar a Hublike API."
         )
         logger.info("Hublike DESLIGADA pelo dono %s", owner_id)

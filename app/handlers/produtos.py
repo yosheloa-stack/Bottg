@@ -51,14 +51,14 @@ router = Router(name="produtos")
 
 PAGE_SIZE = 8
 CATEGORY_LABELS = {
-    "dima": "💎 Diamantes",
-    "passe": "🎟️ Passe de Elite",
-    "ninja": "🥷 Pacote Ninja",
-    "item": "🛍️ Itens da loja",
-    "pacote": "🎲 Pacotes aleatórios",
+    "dima": "Diamantes",
+    "passe": "Passe de Elite",
+    "ninja": "Pacote Ninja",
+    "item": "Itens da loja",
+    "pacote": "Pacotes aleatórios",
 }
 UNAVAILABLE_TEXT = (
-    "⚠️ <b>Produtos temporariamente indisponíveis.</b>\n\n"
+    "<b>Produtos temporariamente indisponíveis.</b>\n\n"
     "Não consegui carregar a loja agora. Tente novamente em alguns minutos."
 )
 # Trava por usuário na confirmação: toque duplo não cria dois pedidos.
@@ -102,8 +102,8 @@ async def _catalog_or_none(
     except KasaneUnavailable:
         markup = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🔄 Tentar de novo", callback_data="kp:menu")],
-                [InlineKeyboardButton(text="⬅️ Menu", callback_data="nav:v2:home")],
+                [InlineKeyboardButton(text="Tentar de novo", callback_data="kp:menu")],
+                [InlineKeyboardButton(text="‹ Menu", callback_data="nav:v2:home")],
             ]
         )
         if isinstance(target, CallbackQuery):
@@ -125,22 +125,24 @@ def _menu_markup() -> InlineKeyboardMarkup:
     )
     kb.row(
         InlineKeyboardButton(text=CATEGORY_LABELS["pacote"], callback_data="kp:cat:pacote"),
-        InlineKeyboardButton(text="🔎 Buscar item", callback_data="kp:search"),
+        InlineKeyboardButton(text="Buscar item", callback_data="kp:search"),
     )
-    kb.row(InlineKeyboardButton(text="🔄 Atualizar", callback_data="kp:refresh"))
-    kb.row(InlineKeyboardButton(text="⬅️ Voltar", callback_data="menu:products"))
+    kb.row(InlineKeyboardButton(text="Atualizar", callback_data="kp:refresh"))
+    kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data="menu:products"))
     return kb.as_markup()
 
 
 MENU_TEXT = (
-    "🛍️ <b>LOJA DE PRODUTOS</b>\n"
+    "<b>DIAMANTES E ITENS</b>\n"
     "━━━━━━━━━━━━━━━━━━━━\n"
-    "💎 <b>Diamantes</b> — recarga pelo token\n"
-    "🎟️ <b>Passe de Elite</b> — por ID ou token\n"
-    "🥷 <b>Pacote Ninja</b> — por ID ou token\n"
-    "🛍️ <b>Itens da loja</b> — skins e itens por ID ou token\n"
-    "🎲 <b>Pacotes aleatórios</b> — por ID ou token\n\n"
-    "Pagamento com o <b>saldo do bot</b>. Escolha uma opção:"
+    "<b>Diamantes</b> — recarga pelo token da conta\n"
+    "<b>Passe de Elite</b> — por ID ou token\n"
+    "<b>Pacote Ninja</b> — por ID ou token\n"
+    "<b>Itens da loja</b> — skins e itens por ID ou token\n"
+    "<b>Pacotes aleatórios</b> — por ID ou token\n\n"
+    "O preço aparece no botão de cada produto. Pagamento com o "
+    "<b>saldo do bot</b> — você confirma produto, valor e saldo "
+    "antes de qualquer débito.\n\nEscolha uma categoria:"
 )
 
 
@@ -161,7 +163,7 @@ async def cb_menu(
     balance = await db.get_balance_cents(query.from_user.id)
     await edit_screen(
         query,
-        MENU_TEXT + f"\n\n👛 Seu saldo: <b>R$ {_brl(balance)}</b>",
+        MENU_TEXT + f"\n\nSeu saldo: <b>R$ {_brl(balance)}</b>",
         _menu_markup(),
     )
 
@@ -179,7 +181,7 @@ async def cmd_loja(
         return
     balance = await db.get_balance_cents(message.from_user.id)
     await message.answer(
-        MENU_TEXT + f"\n\n👛 Seu saldo: <b>R$ {_brl(balance)}</b>",
+        MENU_TEXT + f"\n\nSeu saldo: <b>R$ {_brl(balance)}</b>",
         reply_markup=_menu_markup(),
     )
 
@@ -228,7 +230,7 @@ async def _show_list(
             f"{title}\n\n{empty_text}",
             InlineKeyboardMarkup(
                 inline_keyboard=[
-                    [InlineKeyboardButton(text="⬅️ Voltar", callback_data=back_callback)]
+                    [InlineKeyboardButton(text="‹ Voltar", callback_data=back_callback)]
                 ]
             ),
         )
@@ -242,15 +244,15 @@ async def _show_list(
     nav = []
     if page > 0:
         nav.append(
-            InlineKeyboardButton(text="◀️", callback_data=f"{page_callback}:{page - 1}")
+            InlineKeyboardButton(text="‹ Anterior", callback_data=f"{page_callback}:{page - 1}")
         )
     if page < pages - 1:
         nav.append(
-            InlineKeyboardButton(text="▶️", callback_data=f"{page_callback}:{page + 1}")
+            InlineKeyboardButton(text="Próxima ›", callback_data=f"{page_callback}:{page + 1}")
         )
     if nav:
         kb.row(*nav)
-    kb.row(InlineKeyboardButton(text="⬅️ Voltar", callback_data=back_callback))
+    kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data=back_callback))
     await edit_screen(
         query,
         f"{title}\n━━━━━━━━━━━━━━━━━━━━\n"
@@ -290,7 +292,7 @@ async def cb_category(
                 f"{CATEGORY_LABELS[tipo]}\n\nNenhum item disponível no momento.",
                 InlineKeyboardMarkup(
                     inline_keyboard=[
-                        [InlineKeyboardButton(text="⬅️ Voltar", callback_data="kp:menu")]
+                        [InlineKeyboardButton(text="‹ Voltar", callback_data="kp:menu")]
                     ]
                 ),
             )
@@ -305,9 +307,9 @@ async def cb_category(
                 )
             )
         kb.row(
-            InlineKeyboardButton(text="🔎 Buscar por nome", callback_data="kp:search")
+            InlineKeyboardButton(text="Buscar por nome", callback_data="kp:search")
         )
-        kb.row(InlineKeyboardButton(text="⬅️ Voltar", callback_data="kp:menu"))
+        kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data="kp:menu"))
         await edit_screen(
             query,
             f"{CATEGORY_LABELS[tipo]}\n━━━━━━━━━━━━━━━━━━━━\nEscolha uma categoria:",
@@ -352,7 +354,7 @@ async def cb_item_category(
     await _show_list(
         query,
         db,
-        title=f"🛍️ <b>{html.escape(category.upper())}</b>",
+        title=f"<b>{html.escape(category.upper())}</b>",
         products=[p for p in items if (p.categoria or "Outros") == category],
         page=int(page_raw) if page_raw.isdigit() else 0,
         page_callback=f"kp:icat:{ref}",
@@ -367,13 +369,13 @@ async def cb_search(query: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(ProdutoFlow.waiting_search)
     await edit_screen(
         query,
-        "🔎 <b>BUSCAR ITEM</b>\n"
+        "<b>BUSCAR ITEM</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Digite parte do nome do item que você procura.\n"
         "Exemplo: <code>barbinha</code>",
         InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="❌ Cancelar", callback_data="kp:menu")]
+                [InlineKeyboardButton(text="Cancelar", callback_data="kp:menu")]
             ]
         ),
     )
@@ -388,7 +390,7 @@ async def search_receive(
 ) -> None:
     term = _norm((message.text or "").strip())
     if len(term) < 2:
-        await message.answer("⚠️ Digite pelo menos 2 letras do nome do item.")
+        await message.answer("Digite pelo menos 2 letras do nome do item.")
         return
     products = await _catalog_or_none(message, kasane_produtos)
     if products is None:
@@ -400,7 +402,7 @@ async def search_receive(
     priced = await _priced(db, found, message.from_user.id)
     if not priced:
         await message.answer(
-            "🔎 <b>Nada encontrado.</b>\n\n"
+            "<b>Nada encontrado.</b>\n\n"
             "Confira o nome ou navegue pelas categorias.",
             reply_markup=_menu_markup(),
         )
@@ -409,10 +411,10 @@ async def search_receive(
     for row in _product_rows(priced[:PAGE_SIZE]):
         kb.row(*row)
     if len(priced) > PAGE_SIZE:
-        kb.row(InlineKeyboardButton(text="▶️", callback_data="kp:sr:1"))
-    kb.row(InlineKeyboardButton(text="⬅️ Voltar", callback_data="kp:menu"))
+        kb.row(InlineKeyboardButton(text="Próxima ›", callback_data="kp:sr:1"))
+    kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data="kp:menu"))
     await message.answer(
-        f"🔎 <b>RESULTADOS</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"<b>RESULTADOS</b>\n━━━━━━━━━━━━━━━━━━━━\n"
         f"{len(priced)} produto(s) encontrado(s). Toque para comprar:",
         reply_markup=kb.as_markup(),
     )
@@ -436,7 +438,7 @@ async def cb_search_page(
     await _show_list(
         query,
         db,
-        title="🔎 <b>RESULTADOS</b>",
+        title="<b>RESULTADOS</b>",
         products=found,
         page=int(page_raw) if page_raw.isdigit() else 0,
         page_callback="kp:sr",
@@ -462,7 +464,7 @@ async def cb_product(
     if not product or not cents:
         await edit_screen(
             query,
-            "⚠️ <b>Produto indisponível.</b>\n\nEle saiu de venda ou mudou de preço. "
+            "<b>Produto indisponível.</b>\n\nEle saiu de venda ou mudou de preço. "
             "Volte e escolha outro.",
             _menu_markup(),
         )
@@ -471,29 +473,33 @@ async def cb_product(
     await state.update_data(produto_ref=product.ref)
     balance = await db.get_balance_cents(query.from_user.id)
     if product.tipo == "dima":
-        destino_text = "A recarga é feita com o <b>token</b> da sua conta."
+        destino_text = ("A recarga é feita com o <b>token</b> da sua conta. "
+            "Na próxima tela você envia o token; ele é usado só nesta "
+            "compra, não fica guardado e a mensagem é apagada.")
         buttons = [
-            [InlineKeyboardButton(text="🔑 Informar token", callback_data="kp:dest:token")]
+            [InlineKeyboardButton(text="Informar token", callback_data="kp:dest:token")]
         ]
     else:
-        destino_text = "Entrega por <b>ID</b> ou <b>token</b> da conta."
+        destino_text = ("Entrega por <b>ID</b> (só números, mais simples) ou "
+            "por <b>token</b> da conta. Você escolhe na próxima tela e "
+            "confirma tudo antes do débito.")
         buttons = [
             [
-                InlineKeyboardButton(text="🆔 Informar ID", callback_data="kp:dest:id"),
-                InlineKeyboardButton(text="🔑 Informar token", callback_data="kp:dest:token"),
+                InlineKeyboardButton(text="Informar ID", callback_data="kp:dest:id"),
+                InlineKeyboardButton(text="Informar token", callback_data="kp:dest:token"),
             ]
         ]
-    buttons.append([InlineKeyboardButton(text="⬅️ Voltar", callback_data="kp:menu")])
+    buttons.append([InlineKeyboardButton(text="‹ Voltar", callback_data="kp:menu")])
     extra = ""
     if product.categoria:
-        extra = f"\n🗂️ Categoria: <b>{html.escape(product.categoria)}</b>"
+        extra = f"\nCategoria: <b>{html.escape(product.categoria)}</b>"
     await edit_screen(
         query,
         f"{CATEGORY_LABELS[product.tipo]}\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 Produto: <b>{html.escape(product.nome)}</b>{extra}\n"
-        f"💰 Valor: <b>R$ {_brl(cents)}</b>\n"
-        f"👛 Seu saldo: <b>R$ {_brl(balance)}</b>\n\n"
+        f"Produto: <b>{html.escape(product.nome)}</b>{extra}\n"
+        f"Valor: <b>R$ {_brl(cents)}</b>\n"
+        f"Seu saldo: <b>R$ {_brl(balance)}</b>\n\n"
         f"{destino_text}",
         InlineKeyboardMarkup(inline_keyboard=buttons),
     )
@@ -513,18 +519,18 @@ async def cb_destino(query: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(tipo_destino=tipo_destino)
     if tipo_destino == "id":
         text = (
-            "🆔 <b>INFORMAR ID</b>\n"
+            "<b>INFORMAR ID</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Envie o <b>ID do Free Fire</b> da conta que vai receber o produto.\n"
             "Somente números, em uma única mensagem."
         )
     else:
         text = (
-            "🔑 <b>INFORMAR TOKEN</b>\n"
+            "<b>INFORMAR TOKEN</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Envie o <b>token</b> da conta que vai receber o produto, "
             "em uma única mensagem e sem espaços.\n\n"
-            "🔒 O token é usado só nesta compra, não fica guardado e a sua "
+            "O token é usado só nesta compra, não fica guardado e a sua "
             "mensagem é apagada."
         )
     await edit_screen(
@@ -532,7 +538,7 @@ async def cb_destino(query: CallbackQuery, state: FSMContext) -> None:
         text,
         InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="❌ Cancelar", callback_data="kp:menu")]
+                [InlineKeyboardButton(text="Cancelar", callback_data="kp:menu")]
             ]
         ),
     )
@@ -560,7 +566,7 @@ async def _show_confirmation(
     if not product or not cents:
         await state.clear()
         await message.answer(
-            "⚠️ <b>Produto indisponível.</b>\n\nEle saiu de venda ou mudou. "
+            "<b>Produto indisponível.</b>\n\nEle saiu de venda ou mudou. "
             "Escolha outro na loja.",
             reply_markup=_menu_markup(),
         )
@@ -575,27 +581,27 @@ async def _show_confirmation(
     destino_label = "ID" if tipo_destino == "id" else "Token"
     destino_txt = html.escape(mask_destino(destino, tipo_destino))
     buttons = [
-        [InlineKeyboardButton(text="✅ Confirmar compra", callback_data="kp:confirm")]
+        [InlineKeyboardButton(text="Confirmar compra", callback_data="kp:confirm")]
     ]
     if balance < cents:
         buttons.append(
-            [InlineKeyboardButton(text="💰 Adicionar saldo (PIX)", callback_data="shop:balance")]
+            [InlineKeyboardButton(text="Adicionar saldo (PIX)", callback_data="shop:balance")]
         )
-    buttons.append([InlineKeyboardButton(text="❌ Cancelar", callback_data="kp:menu")])
-    saldo_line = f"👛 Seu saldo: <b>R$ {_brl(balance)}</b>"
+    buttons.append([InlineKeyboardButton(text="Cancelar", callback_data="kp:menu")])
+    saldo_line = f"Seu saldo: <b>R$ {_brl(balance)}</b>"
     if balance < cents:
         saldo_line += (
-            f"\n⚠️ <b>Saldo insuficiente.</b> Faltam "
+            f"\n<b>Saldo insuficiente.</b> Faltam "
             f"<b>R$ {_brl(cents - balance)}</b> — adicione saldo para concluir."
         )
     await message.answer(
-        "🧾 <b>CONFIRMAR COMPRA</b>\n"
+        "<b>CONFIRMAR COMPRA</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 Produto: <b>{html.escape(product.nome)}</b>\n"
-        f"🎮 {destino_label}: <code>{destino_txt}</code>\n"
-        f"💰 Valor: <b>R$ {_brl(cents)}</b>\n"
+        f"Produto: <b>{html.escape(product.nome)}</b>\n"
+        f"{destino_label}: <code>{destino_txt}</code>\n"
+        f"Valor: <b>R$ {_brl(cents)}</b>\n"
         f"{saldo_line}\n\n"
-        "⚠️ Confira o destino: a entrega é feita para a conta informada.\n"
+        "Confira o destino: a entrega é feita para a conta informada.\n"
         "Ao confirmar, o valor é debitado do seu saldo.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
@@ -619,14 +625,14 @@ async def destino_receive(
             pass
         if not valid_destino_token(destino):
             await message.answer(
-                "⚠️ <b>Token inválido.</b>\n"
+                "<b>Token inválido.</b>\n"
                 "Envie somente o token, sem espaços, em uma única mensagem."
             )
             return
     elif tipo_destino == "id":
         if not valid_destino_id(destino):
             await message.answer(
-                "⚠️ <b>ID inválido.</b>\n"
+                "<b>ID inválido.</b>\n"
                 "Envie somente os números do ID do Free Fire."
             )
             return
@@ -672,7 +678,7 @@ async def cb_confirm(
             await state.clear()
             await edit_screen(
                 query,
-                "⚠️ <b>Produto indisponível.</b>\n\nNada foi cobrado. "
+                "<b>Produto indisponível.</b>\n\nNada foi cobrado. "
                 "Escolha outro na loja.",
                 _menu_markup(),
             )
@@ -684,16 +690,16 @@ async def cb_confirm(
             balance = await db.get_balance_cents(user_id)
             await edit_screen(
                 query,
-                "🧾 <b>CONFIRMAR COMPRA</b>\n"
+                "<b>CONFIRMAR COMPRA</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                f"📦 Produto: <b>{html.escape(product.nome)}</b>\n"
-                f"💰 Novo valor: <b>R$ {_brl(cents)}</b>\n"
-                f"👛 Seu saldo: <b>R$ {_brl(balance)}</b>\n\n"
+                f"Produto: <b>{html.escape(product.nome)}</b>\n"
+                f"Novo valor: <b>R$ {_brl(cents)}</b>\n"
+                f"Seu saldo: <b>R$ {_brl(balance)}</b>\n\n"
                 "O preço foi atualizado. Confirme para debitar do saldo.",
                 InlineKeyboardMarkup(
                     inline_keyboard=[
-                        [InlineKeyboardButton(text="✅ Confirmar compra", callback_data="kp:confirm")],
-                        [InlineKeyboardButton(text="❌ Cancelar", callback_data="kp:menu")],
+                        [InlineKeyboardButton(text="Confirmar compra", callback_data="kp:confirm")],
+                        [InlineKeyboardButton(text="Cancelar", callback_data="kp:menu")],
                     ]
                 ),
             )
@@ -704,16 +710,16 @@ async def cb_confirm(
             await _ack(query, "Saldo insuficiente.")
             await edit_screen(
                 query,
-                "⚠️ <b>Saldo insuficiente.</b>\n"
+                "<b>Saldo insuficiente.</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                f"📦 Produto: <b>{html.escape(product.nome)}</b>\n"
-                f"💰 Valor: <b>R$ {_brl(cents)}</b>\n"
-                f"👛 Seu saldo: <b>R$ {_brl(balance)}</b>\n\n"
+                f"Produto: <b>{html.escape(product.nome)}</b>\n"
+                f"Valor: <b>R$ {_brl(cents)}</b>\n"
+                f"Seu saldo: <b>R$ {_brl(balance)}</b>\n\n"
                 "Adicione saldo via PIX e tente de novo. Nada foi cobrado.",
                 InlineKeyboardMarkup(
                     inline_keyboard=[
-                        [InlineKeyboardButton(text="💰 Adicionar saldo (PIX)", callback_data="shop:balance")],
-                        [InlineKeyboardButton(text="⬅️ Voltar", callback_data="kp:menu")],
+                        [InlineKeyboardButton(text="Adicionar saldo (PIX)", callback_data="shop:balance")],
+                        [InlineKeyboardButton(text="‹ Voltar", callback_data="kp:menu")],
                     ]
                 ),
             )
@@ -752,12 +758,12 @@ async def cb_confirm(
             await _ack(query, "Saldo insuficiente.")
             await edit_screen(
                 query,
-                "⚠️ <b>Saldo insuficiente.</b>\n\n"
+                "<b>Saldo insuficiente.</b>\n\n"
                 f"Você tem <b>R$ {_brl(remaining)}</b>. Nada foi cobrado.",
                 InlineKeyboardMarkup(
                     inline_keyboard=[
-                        [InlineKeyboardButton(text="💰 Adicionar saldo (PIX)", callback_data="shop:balance")],
-                        [InlineKeyboardButton(text="⬅️ Voltar", callback_data="kp:menu")],
+                        [InlineKeyboardButton(text="Adicionar saldo (PIX)", callback_data="shop:balance")],
+                        [InlineKeyboardButton(text="‹ Voltar", callback_data="kp:menu")],
                     ]
                 ),
             )
@@ -768,10 +774,10 @@ async def cb_confirm(
         await _ack(query, "Processando compra...")
         await edit_screen(
             query,
-            "⏳ <b>Processando sua compra...</b>\n"
+            "<b>Processando sua compra...</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 Produto: <b>{html.escape(product.nome)}</b>\n"
-            f"📄 Pedido: <code>#{order_id}</code>\n\n"
+            f"Produto: <b>{html.escape(product.nome)}</b>\n"
+            f"Pedido: <code>#{order_id}</code>\n\n"
             "Você recebe o comprovante aqui assim que a entrega confirmar. "
             "Não compre de novo enquanto processa.",
             back_home(),

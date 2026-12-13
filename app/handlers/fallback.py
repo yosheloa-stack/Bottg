@@ -31,12 +31,12 @@ async def unknown_callback(
         await state.clear()
         await db.clear_customer_pending_input(query.from_user.id)
         lang = await user_lang(db, query.from_user)
-        text = await welcome_text(db, config.shop_name, query.from_user.id, lang)
+        text = await welcome_text(db, config.shop_name, query.from_user.id, lang, query.from_user.first_name or "")
         await edit_screen(query, text, main_menu(False, lang))
     except Exception:
         try:
             await query.message.answer(
-                "ℹ️ Esse botão pertence a uma versão antiga. "
+                "Esse botão pertence a uma versão antiga. "
                 "Envie /start para abrir o menu atualizado."
             )
         except Exception:

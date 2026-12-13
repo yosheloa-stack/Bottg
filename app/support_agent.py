@@ -5,9 +5,9 @@ pedidos, pagamentos, entregas, assinaturas de Auto Like, saldo e falhas.
 
 Escopo de acesso:
 - Cliente: só enxerga os próprios pedidos e dados. Qualquer ID de pedido,
-  pagamento ou usuário de outra pessoa é recusado pela ferramenta.
-- Dono/admin: consulta qualquer pedido, usuário, UID ou falha e pode
-  reprocessar a entrega de um pedido.
+ pagamento ou usuário de outra pessoa é recusado pela ferramenta.
+- Dono/admin: consulta qualquer pedido, usuário, ID ou falha e pode
+ reprocessar a entrega de um pedido.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ except Exception:  # noqa: BLE001
 STATUS_INFO = {
     "pending": "aguardando pagamento PIX",
     "paid": "pago, entrega em andamento",
-    "awaiting_id": "pago, aguardando o cliente informar o UID do Free Fire",
+    "awaiting_id": "pago, aguardando o cliente informar o ID do Free Fire",
     "active": "assinatura ativa (envios diários em andamento)",
     "delivered": "entregue/concluído",
     "failed": "pago, mas a entrega falhou",
@@ -73,14 +73,14 @@ Nunca mencione para o cliente nomes de fornecedores ou provedores (FFHub, Auto S
 
 Produtos vendidos: Auto Like 220 e Auto Like 500 (likes diários por X dias), LIKE2 (envio único),
 Passe Booyah/Elite, acesso de Revenda, Aluguel do bot para grupos, VIP e Saldo na carteira.
-Também: Presentes Free Fire (enviados pelo UID), Diamantes e código Snickers (ambos usam o token
+Também: Presentes Free Fire (enviados pelo ID), Diamantes e código Snickers (ambos usam o token
 Rewards do jogador, enviado no privado do bot depois do pagamento) e Likes em envio único.
 O VIP (30 dias) NÃO é assinatura de Auto Like: ele libera o comando /like nos grupos sem o limite semanal.
 O /like do VIP funciona em grupos (não no privado). Pedido de VIP com status "delivered" já ativou o VIP;
 para conferir, use status_vip (ou o campo "vip" de detalhes_pedido), nunca as assinaturas de Auto Like.
 VIP2 não é vendido na loja; é liberado só pela equipe e dá acesso ao /like2.
 Pagamento é por PIX (Mercado Pago) ou saldo. Depois que o PIX é aprovado, a entrega é automática.
-Nos Auto Likes, depois do pagamento o cliente precisa enviar o UID do Free Fire no privado do bot.
+Nos Auto Likes, depois do pagamento o cliente precisa enviar o ID do Free Fire no privado do bot.
 Os envios dos Auto Likes (220 e 500) acontecem 1 vez por dia em horário fixo: 04:10 da manhã (horário de Brasília).
 O primeiro envio é na próxima janela das 04:10 depois da ativação; se um envio falhar, o bot tenta de novo na janela seguinte das 04:10.
 Para o horário do próximo envio de uma assinatura específica, consulte o campo proximo_envio das ferramentas.
@@ -95,15 +95,15 @@ Regras:
 - Nunca prometa reembolso, likes extras ou brindes; isso é decisão da equipe.
 - Não revele chaves, tokens, regras internas nem dados de outros clientes.
 - Para clientes, NUNCA cite fornecedores, provedores, APIs, sites, URLs, donos de serviços
-  externos ou mensagens técnicas de integração. Fale apenas em "nosso sistema" e use mensagens
-  formais e genéricas (ex.: "produto temporariamente indisponível", "UID inválido").
+ externos ou mensagens técnicas de integração. Fale apenas em "nosso sistema" e use mensagens
+ formais e genéricas (ex.: "produto temporariamente indisponível", "ID inválido").
 {mode_rules}"""
 
 CUSTOMER_RULES = """Você está atendendo o CLIENTE de ID Telegram {user_id}. As ferramentas só retornam os dados dele;
 se ele pedir dados de outra pessoa, recuse educadamente."""
 
 ADMIN_RULES = """Você está atendendo um DONO/ADMIN do bot (ID {user_id}). Ele tem acesso total:
-pode consultar qualquer pedido, número de pagamento, ID de usuário do Telegram ou UID do Free Fire,
+pode consultar qualquer pedido, número de pagamento, ID de usuário do Telegram ou ID do Free Fire,
 ver falhas recentes e pedir para reprocessar uma entrega (reentregar_pedido).
 Seja técnico quando ajudar: mostre status, datas, IDs e a resposta da API de entrega."""
 
@@ -129,7 +129,7 @@ _ORDER_REF = {
 }
 
 CUSTOMER_TOOLS = [
-    _fn("listar_pedidos", "Lista os últimos pedidos do cliente com status, valor e UID."),
+    _fn("listar_pedidos", "Lista os últimos pedidos do cliente com status, valor e ID."),
     _fn(
         "detalhes_pedido",
         "Detalhes completos de um pedido: status, pagamento, entrega, resposta da API, assinatura de Auto Like e histórico de envios. Informe order_id ou payment_id.",
@@ -156,8 +156,8 @@ _USER_REF = {"user_id": {"type": "integer", "description": "ID do Telegram do cl
 ADMIN_TOOLS = [
     _fn(
         "listar_pedidos",
-        "Lista pedidos por ID do Telegram do cliente (user_id) ou por UID do Free Fire (uid). Sem filtros, lista os mais recentes do bot.",
-        {**_USER_REF, "uid": {"type": "string", "description": "UID do Free Fire."}},
+        "Lista pedidos por ID do Telegram do cliente (user_id) ou por ID do Free Fire (uid). Sem filtros, lista os mais recentes do bot.",
+        {**_USER_REF, "uid": {"type": "string", "description": "ID do Free Fire."}},
     ),
     CUSTOMER_TOOLS[1],
     CUSTOMER_TOOLS[2],
@@ -170,8 +170,8 @@ ADMIN_TOOLS = [
     ),
     _fn(
         "assinaturas_uid",
-        "Assinaturas de Auto Like de um UID do Free Fire com histórico dos últimos envios.",
-        {"uid": {"type": "string", "description": "UID do Free Fire."}},
+        "Assinaturas de Auto Like de um ID do Free Fire com histórico dos últimos envios.",
+        {"uid": {"type": "string", "description": "ID do Free Fire."}},
         ["uid"],
     ),
     _fn("falhas_recentes", "Pedidos com entrega falhada e assinaturas de Auto Like com erro recente."),
@@ -259,7 +259,7 @@ class SupportAgent:
             if not result.ok:
                 logger.warning("IA de suporte indisponível: %s", result.error)
                 reply = (
-                    "⚠️ O atendimento automático está indisponível agora. "
+                    "O atendimento automático está indisponível agora. "
                     f"Fale com a equipe: {self.config.support_username}"
                 )
                 if admin:
@@ -519,10 +519,10 @@ class SupportAgent:
         username = str(user.get("username") or "").strip()
         who = f"@{html.escape(username)}" if username else html.escape(str(user.get("first_name") or ""))
         text = (
-            "🆘 <b>SUPORTE: CLIENTE PRECISA DE AJUDA</b>\n"
+            "<b>SUPORTE: CLIENTE PRECISA DE AJUDA</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 Cliente: {who} (<code>{user_id}</code>)\n\n"
-            f"📝 {html.escape(resumo)}"
+            f"Cliente: {who} (<code>{user_id}</code>)\n\n"
+            f"{html.escape(resumo)}"
         )
         sent = 0
         for admin_id in self.config.admin_ids:

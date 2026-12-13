@@ -131,15 +131,7 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
         return markup
 
     async def __call__(self, make_request, bot, method):
-        if _keep_raw.get():
-            # Layout estilizado: texto sai como foi montado, mas o botão fica verde.
-            try:
-                markup = getattr(method, "reply_markup", None)
-                if markup is not None:
-                    method.reply_markup = _verde(markup)
-            except Exception:  # noqa: BLE001
-                logger.exception("Falha ao colorir botões; enviando original")
-            return await make_request(bot, method)
+        # Sem exceção: tudo que o bot envia sai sem emoji.
         try:
             lang = await self._lang_for(method)
             hide = not self._is_admin_target(method)
@@ -157,20 +149,6 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
             logger.exception("Falha ao filtrar texto de saída; enviando original")
         return await make_request(bot, method)
 
-
-# Quando ligado, a mensagem sai exatamente como foi montada (com emojis):
-# usado pelos layouts estilizados do Auto Like.
-_keep_raw: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "outgoing_keep_raw", default=False
-)
-
-
-def keep_raw_output() -> contextvars.Token:
-    return _keep_raw.set(True)
-
-
-def reset_raw_output(token: contextvars.Token) -> None:
-    _keep_raw.reset(token)
 
 
 def set_current_language(user_id: int, lang: str) -> None:

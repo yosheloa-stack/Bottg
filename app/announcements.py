@@ -52,13 +52,13 @@ async def _acquire_markup(bot: Bot) -> InlineKeyboardMarkup | None:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🛒 Adquirir",
+                    text="Adquirir",
                     url=f"https://t.me/{me.username}?start=shop",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="➕ Adicionar em grupo",
+                    text="Adicionar em grupo",
                     url=f"https://t.me/{me.username}?startgroup=true",
                 )
             ],
@@ -224,11 +224,11 @@ async def announce_autolike_send(
     await send_announcement(
         bot,
         db,
-        "💚 <b>ENVIO REALIZADO</b>\n"
+        "<b>ENVIO REALIZADO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"👤 Cliente: <b>{user}</b>\n"
-        f"📦 Plano: <b>{html.escape(plan_name)}</b>\n"
-        f"🎮 Nick: <b>{safe_nick}</b>\n"
-        f"🆔 UID: <code>{html.escape(str(uid))}</code>\n"
-        f"❤️ Likes enviados: <b>+{max(0, int(likes_sent))}</b>",
+        f"Cliente: <b>{user}</b>\n"
+        f"Plano: <b>{html.escape(plan_name)}</b>\n"
+        f"Nick: <b>{safe_nick}</b>\n"
+        f"ID: <code>{html.escape(str(uid))}</code>\n"
+        f"Likes enviados: <b>+{max(0, int(likes_sent))}</b>",
     )

@@ -44,28 +44,28 @@ def _remaining(expires_at: int) -> str:
 def _vip_text(vip: dict | None, user_id: int, *, owner: bool = False) -> str:
     if owner:
         return (
-            "👑 <b>ACESSO DE DONO</b>\n"
+            "<b>ACESSO DE DONO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🆔 Telegram ID: <code>{user_id}</code>\n"
-            "♾️ Comandos sem limite\n"
-            "✅ Acesso completo aos comandos do bot"
+            f"Telegram ID: <code>{user_id}</code>\n"
+            "Comandos sem limite\n"
+            "Acesso completo aos comandos do bot"
         )
     if not vip:
         return (
-            "💎 <b>VIP</b>\n"
+            "<b>VIP</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "❌ Você não possui VIP ativo.\n\n"
+            "Você não possui VIP ativo.\n\n"
             "Usuários VIP podem usar o comando <code>/like</code> sem o limite semanal."
         )
     expires_at = int(vip.get("expires_at") or 0)
     return (
-        "💎 <b>VIP ATIVO</b>\n"
+        "<b>VIP ATIVO</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🆔 Telegram ID: <code>{user_id}</code>\n"
-        "♾️ <code>/like</code> sem limite semanal\n"
-        "🆔 IDs ilimitados, até 10 por comando: <code>/like ID1 ID2 ID3</code>\n"
-        f"📅 Validade: <b>{_fmt_expiry(expires_at)}</b>\n"
-        f"⏳ Restante: <b>{_remaining(expires_at)}</b>"
+        f"Telegram ID: <code>{user_id}</code>\n"
+        "<code>/like</code> sem limite semanal\n"
+        "IDs ilimitados, até 10 por comando: <code>/like ID1 ID2 ID3</code>\n"
+        f"Validade: <b>{_fmt_expiry(expires_at)}</b>\n"
+        f"Restante: <b>{_remaining(expires_at)}</b>"
     )
 
 
@@ -80,9 +80,9 @@ async def _notify(bot: Bot, user_id: int, text: str) -> None:
 async def _panel_text(db: Database) -> str:
     vips = await db.active_vips()
     return (
-        "💎 <b>GERENCIAR VIP</b>\n"
+        "<b>GERENCIAR VIP</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 VIPs ativos: <b>{len(vips)}</b>\n\n"
+        f"VIPs ativos: <b>{len(vips)}</b>\n\n"
         "VIP tem <b>/like ilimitado</b>, sem espera de 7 dias.\n"
         "VIP com prazo expira automaticamente.\n\n"
         "Também pode usar:\n"
@@ -136,24 +136,24 @@ async def cmd_vip(
         try:
             days = int(args[2]) if len(args) >= 3 else 30
         except ValueError:
-            await message.answer("⚠️ Dias inválidos. Ex.: <code>/vip add 123456789 30</code>")
+            await message.answer("Dias inválidos. Ex.: <code>/vip add 123456789 30</code>")
             return
         if days < 0 or days > 3650:
-            await message.answer("⚠️ Use de 0 a 3650 dias. 0 = permanente.")
+            await message.answer("Use de 0 a 3650 dias. 0 = permanente.")
             return
 
         vip = await db.set_vip(target, days, user_id)
         await message.answer(
-            "✅ <b>VIP ativado</b>\n\n"
-            f"🆔 ID: <code>{target}</code>\n"
-            f"📅 Validade: <b>{_fmt_expiry(int(vip['expires_at']))}</b>"
+            "<b>VIP ativado</b>\n\n"
+            f"ID: <code>{target}</code>\n"
+            f"Validade: <b>{_fmt_expiry(int(vip['expires_at']))}</b>"
         )
         await _notify(
             bot,
             target,
-            "💎 <b>Seu VIP foi ativado!</b>\n\n"
+            "<b>Seu VIP foi ativado!</b>\n\n"
             "Agora você pode usar <code>/like</code> sem o limite semanal.\n"
-            f"📅 Validade: <b>{_fmt_expiry(int(vip['expires_at']))}</b>",
+            f"Validade: <b>{_fmt_expiry(int(vip['expires_at']))}</b>",
         )
         return
 
@@ -164,10 +164,10 @@ async def cmd_vip(
         target = int(args[1])
         removed = await db.remove_vip(target)
         await message.answer(
-            ("✅ VIP removido." if removed else "ℹ️ Esse ID não possui VIP ativo.")
+            ("VIP removido." if removed else "Esse ID não possui VIP ativo.")
         )
         if removed:
-            await _notify(bot, target, "ℹ️ <b>Seu acesso VIP foi encerrado.</b>")
+            await _notify(bot, target, "<b>Seu acesso VIP foi encerrado.</b>")
         return
 
     if action in {"status", "ver"}:
@@ -182,15 +182,15 @@ async def cmd_vip(
     if action in {"list", "lista"}:
         vips = await db.active_vips()
         if not vips:
-            await message.answer("💎 <b>VIPs ativos</b>\n\nNenhum VIP cadastrado.")
+            await message.answer("<b>VIPs ativos</b>\n\nNenhum VIP cadastrado.")
             return
-        lines = ["💎 <b>VIPs ativos</b>", "━━━━━━━━━━━━━━━━━━━━"]
+        lines = ["<b>VIPs ativos</b>", "━━━━━━━━━━━━━━━━━━━━"]
         for vip in vips[:50]:
             uid = int(vip["user_id"])
             exp = int(vip.get("expires_at") or 0)
             lines.append(
                 f"• <code>{uid}</code> — {_fmt_expiry(exp)} · "
-                f"⏳ {_remaining(exp)}"
+                f"{_remaining(exp)}"
             )
         if len(vips) > 50:
             lines.append(f"\n… e mais {len(vips) - 50}.")
@@ -198,7 +198,7 @@ async def cmd_vip(
         return
 
     await message.answer(
-        "⚠️ Ação inválida. Use <code>/vip</code> para abrir o gerenciamento."
+        "Ação inválida. Use <code>/vip</code> para abrir o gerenciamento."
     )
 
 
@@ -255,14 +255,14 @@ async def cmd_addvip(
     numbers = [a for a in (command.args or "").split() if a.isdigit()]
     days = int(numbers[-1]) if numbers else 30
     if days > 3650:
-        await message.answer("⚠️ Use de 0 a 3650 dias. 0 = permanente.")
+        await message.answer("Use de 0 a 3650 dias. 0 = permanente.")
         return
 
     target, label = await _resolve_target(message, db)
     if target is None:
         if label:
             await message.answer(
-                f"⚠️ Não encontrei {label}. Peça para a pessoa dar /start no bot "
+                f"Não encontrei {label}. Peça para a pessoa dar /start no bot "
                 "ou responda a uma mensagem dela com <code>/addvip DIAS</code>."
             )
         else:
@@ -276,18 +276,18 @@ async def cmd_addvip(
     vip = await db.extend_vip(target, days, owner_id)
     expires_at = int(vip["expires_at"])
     await message.answer(
-        "✅ <b>VIP adicionado</b>\n\n"
-        f"👤 {label} (<code>{target}</code>)\n"
-        f"➕ {'Permanente' if days == 0 else f'{days} dias'}\n"
-        f"📅 Validade: <b>{_fmt_expiry(expires_at)}</b>\n"
-        f"⏳ Restante: <b>{_remaining(expires_at)}</b>"
+        "<b>VIP adicionado</b>\n\n"
+        f"{label} (<code>{target}</code>)\n"
+        f"{'Permanente' if days == 0 else f'{days} dias'}\n"
+        f"Validade: <b>{_fmt_expiry(expires_at)}</b>\n"
+        f"Restante: <b>{_remaining(expires_at)}</b>"
     )
     await _notify(
         bot,
         target,
-        "💎 <b>Seu VIP foi ativado!</b>\n\n"
+        "<b>Seu VIP foi ativado!</b>\n\n"
         "Agora você pode usar <code>/like</code> sem o limite semanal.\n"
-        f"📅 Validade: <b>{_fmt_expiry(expires_at)}</b>",
+        f"Validade: <b>{_fmt_expiry(expires_at)}</b>",
     )
 
 
@@ -303,31 +303,31 @@ async def vip_add_receive(
         return
     parts = (message.text or "").split()
     if not parts or not parts[0].isdigit():
-        await message.answer("⚠️ Envie assim: <code>TELEGRAM_ID DIAS</code>")
+        await message.answer("Envie assim: <code>TELEGRAM_ID DIAS</code>")
         return
     target = int(parts[0])
     try:
         days = int(parts[1]) if len(parts) > 1 else 30
     except ValueError:
-        await message.answer("⚠️ Dias inválidos.")
+        await message.answer("Dias inválidos.")
         return
     if days < 0 or days > 3650:
-        await message.answer("⚠️ Use de 0 a 3650 dias. 0 = permanente.")
+        await message.answer("Use de 0 a 3650 dias. 0 = permanente.")
         return
 
     vip = await db.set_vip(target, days, message.from_user.id)
     await state.clear()
     await message.answer(
-        "✅ <b>VIP ativado</b>\n\n"
-        f"🆔 <code>{target}</code>\n"
-        f"📅 {_fmt_expiry(int(vip['expires_at']))}"
+        "<b>VIP ativado</b>\n\n"
+        f"<code>{target}</code>\n"
+        f"{_fmt_expiry(int(vip['expires_at']))}"
     )
     await _notify(
         bot,
         target,
-        "💎 <b>Seu VIP foi ativado!</b>\n\n"
+        "<b>Seu VIP foi ativado!</b>\n\n"
         "Você agora pode usar <code>/like</code> sem limite semanal.\n"
-        f"📅 Validade: <b>{_fmt_expiry(int(vip['expires_at']))}</b>",
+        f"Validade: <b>{_fmt_expiry(int(vip['expires_at']))}</b>",
     )
 
 
@@ -343,14 +343,14 @@ async def vip_remove_receive(
         return
     raw = (message.text or "").strip()
     if not raw.isdigit():
-        await message.answer("⚠️ Envie somente o ID numérico do Telegram.")
+        await message.answer("Envie somente o ID numérico do Telegram.")
         return
     target = int(raw)
     removed = await db.remove_vip(target)
     await state.clear()
     await message.answer(
-        "✅ VIP removido." if removed else "ℹ️ Esse ID não possui VIP ativo."
+        "VIP removido." if removed else "Esse ID não possui VIP ativo."
     )
     if removed:
-        await _notify(bot, target, "ℹ️ <b>Seu acesso VIP foi encerrado.</b>")
+        await _notify(bot, target, "<b>Seu acesso VIP foi encerrado.</b>")
 

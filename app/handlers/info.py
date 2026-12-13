@@ -31,19 +31,19 @@ def _format_info(game_id: str, data: dict) -> str:
         return default
 
     return (
-        f"🔎 <b>Informações do Jogador</b>\n\n"
-        f"👤 Nick: <b>{nick}</b>\n"
-        f"🎮 ID: <code>{game_id}</code>\n"
-        f"⭐ Nível: <b>{g('level', 'nivel', 'nível')}</b>\n"
-        f"❤️ Likes: <b>{g('likes', 'curtidas')}</b>\n"
-        f"🏆 Ranking: <b>{g('ranking', 'rank')}</b>\n"
-        f"🛡️ Clã: <b>{g('clan', 'cla', 'clã', 'guild')}</b>\n"
-        f"🌍 Região: <b>{g('region', 'regiao', 'região', default='BR')}</b>"
+        f"<b>Informações do Jogador</b>\n\n"
+        f"Nick: <b>{nick}</b>\n"
+        f"ID: <code>{game_id}</code>\n"
+        f"Nível: <b>{g('level', 'nivel', 'nível')}</b>\n"
+        f"Likes: <b>{g('likes', 'curtidas')}</b>\n"
+        f"Ranking: <b>{g('ranking', 'rank')}</b>\n"
+        f"Clã: <b>{g('clan', 'cla', 'clã', 'guild')}</b>\n"
+        f"Região: <b>{g('region', 'regiao', 'região', default='BR')}</b>"
     )
 
 
 async def _do_info(message: Message, game_id: str, autolike: AutoLikeApi) -> None:
-    status_msg = await message.answer("⏳ Consultando...")
+    status_msg = await message.answer("Consultando...")
     result = await autolike.info_player(game_id)
     if result.status == 404:
         await status_msg.edit_text(texts.LIKE_NOT_FOUND)

@@ -1,6 +1,6 @@
 """Controle de pagamentos de VIP, VIP2 e aluguel do bot (somente donos).
 
-/pagou     — registra um pagamento e já ativa/renova o acesso.
+/pagou — registra um pagamento e já ativa/renova o acesso.
 /pagamentos — painel: resumo do mês, últimos pagamentos, vencimentos e clientes.
 """
 from __future__ import annotations
@@ -107,11 +107,11 @@ def _payment_line(p: dict) -> str:
     return (
         f"<b>#{p['id']}</b> {KIND_LABEL.get(p['kind'], p['kind'])} · "
         f"<b>{_money(p['amount_cents'])}</b>\n"
-        f"   👤 {who}\n"
-        f"   📅 {_fmt_datetime(p['created_at'])} · {period} · "
+        f" {who}\n"
+        f" {_fmt_datetime(p['created_at'])} · {period} · "
         f"vence {_fmt_date(int(p.get('expires_at') or 0))}{extra} · "
         f"{METHOD_LABEL.get(p.get('method') or '', p.get('method') or '')}"
-        + (f"\n   📝 {html.escape(p['note'])}" if p.get("note") else "")
+        + (f"\n {html.escape(p['note'])}" if p.get("note") else "")
     )
 
 
@@ -132,11 +132,11 @@ async def _resolve_target(
         if user:
             return int(user["user_id"]), None
         return None, (
-            f"⚠️ Não conheço <b>@{html.escape(raw.lstrip('@'))}</b> ainda.\n"
+            f"Não conheço <b>@{html.escape(raw.lstrip('@'))}</b> ainda.\n"
             "Peça para o cliente mandar /start no bot (aí o @ fica salvo) "
             "ou use o ID numérico."
         )
-    return None, "⚠️ Informe o @ do cliente ou o ID numérico do Telegram."
+    return None, "Informe o @ do cliente ou o ID numérico do Telegram."
 
 
 async def _notify(bot: Bot, user_id: int, text: str, **kwargs) -> None:
@@ -148,7 +148,7 @@ async def _notify(bot: Bot, user_id: int, text: str, **kwargs) -> None:
 
 
 PAGOU_HELP = (
-    "💳 <b>REGISTRAR PAGAMENTO</b>\n"
+    "<b>REGISTRAR PAGAMENTO</b>\n"
     "━━━━━━━━━━━━━━━━━━━━\n"
     "<code>/pagou vip @cliente 30 15,00</code>\n"
     "<code>/pagou vip2 123456789 30 20</code>\n"
@@ -211,19 +211,19 @@ async def cmd_pagou(
         rest = rest[1:]
 
     if len(rest) < 2:
-        await message.answer("⚠️ Faltou dias e valor.\n\n" + PAGOU_HELP)
+        await message.answer("Faltou dias e valor.\n\n" + PAGOU_HELP)
         return
     try:
         days = int(rest[0])
     except ValueError:
-        await message.answer("⚠️ Dias inválidos. Ex.: <code>30</code> (0 = permanente).")
+        await message.answer("Dias inválidos. Ex.: <code>30</code> (0 = permanente).")
         return
     if days < 0 or days > 3650 or (kind == "rental" and days == 0):
-        await message.answer("⚠️ Use de 1 a 3650 dias (VIP aceita 0 = permanente).")
+        await message.answer("Use de 1 a 3650 dias (VIP aceita 0 = permanente).")
         return
     cents = _parse_money(rest[1])
     if cents is None:
-        await message.answer("⚠️ Valor inválido. Ex.: <code>15</code> ou <code>15,90</code>.")
+        await message.answer("Valor inválido. Ex.: <code>15</code> ou <code>15,90</code>.")
         return
     note = " ".join(rest[2:]).strip() or None
 
@@ -236,12 +236,12 @@ async def cmd_pagou(
         )
         user = await db.get_user(target) or {}
         await message.answer(
-            f"✅ <b>Pagamento #{pay_id} registrado</b>\n"
+            f"<b>Pagamento #{pay_id} registrado</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"{KIND_LABEL[kind]} ativo\n"
-            f"👤 {_client(target, user.get('username'), user.get('first_name'))}\n"
-            f"💰 {_money(cents)} · {('permanente' if days == 0 else f'{days} dias')}\n"
-            f"📅 Válido até: <b>{_fmt_date(expires_at)}</b>"
+            f"{_client(target, user.get('username'), user.get('first_name'))}\n"
+            f"{_money(cents)} · {('permanente' if days == 0 else f'{days} dias')}\n"
+            f"Válido até: <b>{_fmt_date(expires_at)}</b>"
         )
         if kind == "vip":
             perk = "Agora você pode usar <code>/like</code> sem limite."
@@ -250,9 +250,9 @@ async def cmd_pagou(
         await _notify(
             bot,
             target,
-            f"💎 <b>Pagamento confirmado — {KIND_LABEL[kind]} ativo!</b>\n\n"
+            f"<b>Pagamento confirmado — {KIND_LABEL[kind]} ativo!</b>\n\n"
             f"{perk}\n"
-            f"📅 Validade: <b>{_fmt_date(expires_at)}</b>",
+            f"Validade: <b>{_fmt_date(expires_at)}</b>",
         )
         return
 
@@ -277,12 +277,12 @@ async def cmd_pagou(
     )
     user = await db.get_user(target) or {}
     await message.answer(
-        f"✅ <b>Pagamento #{pay_id} registrado</b>\n"
+        f"<b>Pagamento #{pay_id} registrado</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🤖 Aluguel · licença <code>#{rental_id}</code>\n"
-        f"👤 {_client(target, user.get('username'), user.get('first_name'))}\n"
-        f"💰 {_money(cents)} · {days} dias\n"
-        f"📅 Válido até: <b>{_fmt_date(expires_at)}</b>\n\n"
+        f"Aluguel · licença <code>#{rental_id}</code>\n"
+        f"{_client(target, user.get('username'), user.get('first_name'))}\n"
+        f"{_money(cents)} · {days} dias\n"
+        f"Válido até: <b>{_fmt_date(expires_at)}</b>\n\n"
         "O cliente recebeu o botão para adicionar o bot ao grupo.\n"
         f"No grupo ele também pode usar <code>/ativarbot {rental_id}</code>."
     )
@@ -294,11 +294,11 @@ async def cmd_pagou(
     await _notify(
         bot,
         target,
-        "🤖 <b>ALUGUEL CONFIRMADO!</b>\n"
+        "<b>ALUGUEL CONFIRMADO!</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📆 Período: <b>{days} dias</b>\n"
-        "👥 Licença: <b>1 grupo</b>\n"
-        f"📄 Código da licença: <code>#{rental_id}</code>\n\n"
+        f"Período: <b>{days} dias</b>\n"
+        "Licença: <b>1 grupo</b>\n"
+        f"Código da licença: <code>#{rental_id}</code>\n\n"
         "Toque no botão abaixo, escolha o seu grupo e adicione o bot. "
         "A licença será vinculada automaticamente.\n\n"
         "Se não ativar sozinho, use no grupo:\n"
@@ -310,9 +310,9 @@ async def cmd_pagou(
 def _looks_like_target(first: str, rest: list[str]) -> bool:
     """Ao responder mensagem, decide se o 1º argumento ainda é o cliente.
 
-    Com 3+ argumentos numéricos (ex.: ``123456789 30 15``) o primeiro é o ID;
-    com @ é sempre o cliente; caso contrário são dias/valor.
-    """
+ Com 3+ argumentos numéricos (ex.: ``123456789 30 15``) o primeiro é o ID;
+ com @ é sempre o cliente; caso contrário são dias/valor.
+ """
     if first.startswith("@"):
         return True
     return first.isdigit() and len(rest) >= 3 and len(first) >= 5
@@ -329,23 +329,23 @@ async def _renew_rental(
         return
     raw_id = args[0].lstrip("#")
     if not raw_id.isdigit():
-        await message.answer("⚠️ Número da licença inválido.")
+        await message.answer("Número da licença inválido.")
         return
     try:
         days = int(args[1])
     except ValueError:
         days = 0
     if days < 1 or days > 3650:
-        await message.answer("⚠️ Use de 1 a 3650 dias.")
+        await message.answer("Use de 1 a 3650 dias.")
         return
     cents = _parse_money(args[2])
     if cents is None:
-        await message.answer("⚠️ Valor inválido. Ex.: <code>25</code> ou <code>25,00</code>.")
+        await message.answer("Valor inválido. Ex.: <code>25</code> ou <code>25,00</code>.")
         return
     rental_id = int(raw_id)
     rental = await db.get_bot_rental(rental_id)
     if not rental:
-        await message.answer(f"⚠️ Licença <code>#{rental_id}</code> não encontrada.")
+        await message.answer(f"Licença <code>#{rental_id}</code> não encontrada.")
         return
     expires_at = await db.extend_bot_rental(rental_id, days) or 0
     target = int(rental["user_id"])
@@ -357,19 +357,19 @@ async def _renew_rental(
     )
     user = await db.get_user(target) or {}
     await message.answer(
-        f"✅ <b>Pagamento #{pay_id} registrado</b>\n"
+        f"<b>Pagamento #{pay_id} registrado</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🤖 Licença <code>#{rental_id}</code> renovada (+{days} dias)\n"
-        f"👤 {_client(target, user.get('username'), user.get('first_name'))}\n"
-        f"💰 {_money(cents)}\n"
-        f"📅 Válida até: <b>{_fmt_date(expires_at)}</b>"
+        f"Licença <code>#{rental_id}</code> renovada (+{days} dias)\n"
+        f"{_client(target, user.get('username'), user.get('first_name'))}\n"
+        f"{_money(cents)}\n"
+        f"Válida até: <b>{_fmt_date(expires_at)}</b>"
     )
     await _notify(
         bot,
         target,
-        "🤖 <b>Aluguel renovado!</b>\n\n"
-        f"📄 Licença <code>#{rental_id}</code>\n"
-        f"📅 Válida até: <b>{_fmt_date(expires_at)}</b>",
+        "<b>Aluguel renovado!</b>\n\n"
+        f"Licença <code>#{rental_id}</code>\n"
+        f"Válida até: <b>{_fmt_date(expires_at)}</b>",
     )
 
 
@@ -409,7 +409,7 @@ def _expiring_line(row: dict) -> str:
             label += " (sem grupo)"
     return (
         f"• {label} — {who}\n"
-        f"   vence {_fmt_date(int(row['expires_at']))} ({_days_left(int(row['expires_at']))})"
+        f" vence {_fmt_date(int(row['expires_at']))} ({_days_left(int(row['expires_at']))})"
     )
 
 
@@ -444,9 +444,9 @@ async def cmd_pagamentos(
         lines = [
             f"<b>PAGAMENTOS — {KIND_LABEL[kind]}</b>",
             "━━━━━━━━━━━━━━━━━━━━",
-            f"📆 Este mês: <b>{_money(month.get(kind, {}).get('cents', 0))}</b> "
+            f"Este mês: <b>{_money(month.get(kind, {}).get('cents', 0))}</b> "
             f"({month.get(kind, {}).get('count', 0)})",
-            f"📈 Total: <b>{_money(totals.get(kind, {}).get('cents', 0))}</b> "
+            f"Total: <b>{_money(totals.get(kind, {}).get('cents', 0))}</b> "
             f"({totals.get(kind, {}).get('count', 0)})",
             "",
         ]
@@ -462,9 +462,9 @@ async def cmd_pagamentos(
         within = max(1, min(within, 365))
         rows = await db.expiring_access(within)
         if not rows:
-            await message.answer(f"✅ Nada vence nos próximos {within} dias.")
+            await message.answer(f"Nada vence nos próximos {within} dias.")
             return
-        lines = [f"⏰ <b>VENCEM EM ATÉ {within} DIAS</b>", "━━━━━━━━━━━━━━━━━━━━"]
+        lines = [f"<b>VENCEM EM ATÉ {within} DIAS</b>", "━━━━━━━━━━━━━━━━━━━━"]
         lines += [_expiring_line(r) for r in rows]
         await _send_long(message, lines)
         return
@@ -474,7 +474,7 @@ async def cmd_pagamentos(
         if not rows:
             await message.answer("Nenhum cliente com pagamento registrado ainda.")
             return
-        lines = ["👥 <b>CLIENTES QUE PAGARAM</b>", "━━━━━━━━━━━━━━━━━━━━"]
+        lines = ["<b>CLIENTES QUE PAGARAM</b>", "━━━━━━━━━━━━━━━━━━━━"]
         for r in rows:
             kinds = ", ".join(
                 KIND_LABEL.get(k, k) for k in sorted(set((r.get("kinds") or "").split(",")))
@@ -482,7 +482,7 @@ async def cmd_pagamentos(
             )
             lines.append(
                 f"• {_client(r['user_id'], r.get('username'), r.get('first_name'))}\n"
-                f"   {kinds} · {r['payments']} pag. · <b>{_money(r['total_cents'])}</b> · "
+                f" {kinds} · {r['payments']} pag. · <b>{_money(r['total_cents'])}</b> · "
                 f"último {_fmt_date(int(r['last_at']))}"
             )
         await _send_long(message, lines)
@@ -491,19 +491,19 @@ async def cmd_pagamentos(
     if action in {"licencas", "licenças", "ativos"}:
         rows = await db.active_rentals(limit=60)
         if not rows:
-            await message.answer("🤖 Nenhum aluguel ativo.")
+            await message.answer("Nenhum aluguel ativo.")
             return
-        lines = ["🤖 <b>ALUGUÉIS ATIVOS</b>", "━━━━━━━━━━━━━━━━━━━━"]
+        lines = ["<b>ALUGUÉIS ATIVOS</b>", "━━━━━━━━━━━━━━━━━━━━"]
         for r in rows:
             group = (
                 html.escape(r.get("chat_title") or str(r["chat_id"]))
                 if r.get("chat_id")
-                else "⚠️ ainda sem grupo"
+                else "ainda sem grupo"
             )
             lines.append(
                 f"• <b>#{r['id']}</b> — {_client(r['user_id'], r.get('username'), r.get('first_name'))}\n"
-                f"   👥 {group}\n"
-                f"   vence {_fmt_date(int(r['expires_at']))} ({_days_left(int(r['expires_at']))})"
+                f" {group}\n"
+                f" vence {_fmt_date(int(r['expires_at']))} ({_days_left(int(r['expires_at']))})"
             )
         await _send_long(message, lines)
         return
@@ -514,9 +514,9 @@ async def cmd_pagamentos(
             return
         ok = await db.delete_payment(int(args[1].lstrip("#")))
         await message.answer(
-            "🗑️ Lançamento apagado (o acesso do cliente não foi alterado)."
+            "Lançamento apagado (o acesso do cliente não foi alterado)."
             if ok
-            else "⚠️ Lançamento não encontrado."
+            else "Lançamento não encontrado."
         )
         return
 
@@ -539,25 +539,25 @@ async def _overview(message: Message, db: Database) -> None:
         return f"{KIND_LABEL[kind]}: <b>{_money(m['cents'])}</b> ({m['count']})"
 
     lines = [
-        "💳 <b>PAGAMENTOS</b>",
+        "<b>PAGAMENTOS</b>",
         "━━━━━━━━━━━━━━━━━━━━",
-        f"📆 <b>Este mês:</b> {_money(month_sum)}",
+        f"<b>Este mês:</b> {_money(month_sum)}",
         kline("vip"),
         kline("vip2"),
         kline("rental"),
-        f"📈 Total geral: <b>{_money(total_sum)}</b>",
+        f"Total geral: <b>{_money(total_sum)}</b>",
         "",
     ]
     expiring = await db.expiring_access(7)
     if expiring:
-        lines.append(f"⏰ <b>Vencem em 7 dias ({len(expiring)})</b>")
+        lines.append(f"<b>Vencem em 7 dias ({len(expiring)})</b>")
         lines += [_expiring_line(r) for r in expiring[:10]]
         if len(expiring) > 10:
-            lines.append("   … veja todos com <code>/pagamentos vencendo</code>")
+            lines.append(" … veja todos com <code>/pagamentos vencendo</code>")
         lines.append("")
     recent = await db.list_payments(limit=8)
     if recent:
-        lines.append("🧾 <b>Últimos pagamentos</b>")
+        lines.append("<b>Últimos pagamentos</b>")
         lines += [_payment_line(p) for p in recent]
         lines.append("")
     else:
@@ -573,25 +573,25 @@ async def _client_history(message: Message, db: Database, user_id: int) -> None:
     rows = await db.list_payments(user_id=user_id, limit=30)
     total = sum(int(p["amount_cents"]) for p in rows)
     lines = [
-        "👤 <b>CLIENTE</b>",
+        "<b>CLIENTE</b>",
         "━━━━━━━━━━━━━━━━━━━━",
         _client(user_id, user.get("username"), user.get("first_name")),
     ]
     if user.get("first_name") and user.get("username"):
         lines.append(f"Nome: {html.escape(user['first_name'])}")
     lines.append(
-        "💎 VIP: "
+        "VIP: "
         + (f"ativo até <b>{_fmt_date(int(vip['expires_at']))}</b>" if vip else "não")
     )
     lines.append(
-        "🔥 VIP2: "
+        "VIP2: "
         + (f"ativo até <b>{_fmt_date(int(vip2['expires_at']))}</b>" if vip2 else "não")
     )
     rentals = [r for r in await db.active_rentals(limit=500) if int(r["user_id"]) == user_id]
     for r in rentals:
         group = html.escape(r.get("chat_title") or str(r["chat_id"])) if r.get("chat_id") else "sem grupo"
-        lines.append(f"🤖 Licença #{r['id']} ({group}) até <b>{_fmt_date(int(r['expires_at']))}</b>")
-    lines.append(f"💰 Total pago: <b>{_money(total)}</b> em {len(rows)} pagamento(s)")
+        lines.append(f"Licença #{r['id']} ({group}) até <b>{_fmt_date(int(r['expires_at']))}</b>")
+    lines.append(f"Total pago: <b>{_money(total)}</b> em {len(rows)} pagamento(s)")
     lines.append("")
     lines += [_payment_line(p) for p in rows] or ["Nenhum pagamento registrado."]
     await _send_long(message, lines)

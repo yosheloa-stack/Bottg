@@ -66,7 +66,7 @@ async def _add_group_markup(
     rows.append(
         [
             InlineKeyboardButton(
-                text="➕ Adicionar em grupo",
+                text="Adicionar em grupo",
                 url=f"https://t.me/{me.username}?startgroup=true",
             )
         ]
@@ -75,7 +75,7 @@ async def _add_group_markup(
 
 
 def _valid_like_uid(game_id: str) -> bool:
-    """Valida UID numérico aceito pelo comando /like."""
+    """Valida ID numérico aceito pelo comando /like."""
     return game_id.isdigit() and 8 <= len(game_id) <= 11
 
 
@@ -97,14 +97,14 @@ async def _do_send_like(
     use_cooldown: bool = True,
 ) -> None:
     """Envia /like exclusivamente pela Auto System."""
-    status_msg = await message.reply("⏳ Enviando likes...", reply_markup=await _add_group_markup(message.bot))
+    status_msg = await message.reply("Enviando likes...", reply_markup=await _add_group_markup(message.bot))
     started_at = time.perf_counter()
 
     if not autosystem_likes_api.enabled:
         if use_cooldown:
             await db.release_like_slot(message.from_user.id)
         await status_msg.edit_text(
-            "⚠️ <b>Serviço de likes não configurado.</b>\n"
+            "<b>Serviço de likes não configurado.</b>\n"
             "Avise um administrador.",
             reply_markup=await _add_group_markup(message.bot),
         )
@@ -153,8 +153,8 @@ async def _do_send_like(
             # Nenhum like entrou: não é sucesso. O limite do comando já foi
             # liberado acima, então o usuário pode tentar outro ID.
             await status_msg.edit_text(
-                "⚠️ <b>Nenhum like foi entregue</b>\n"
-                f"🆔 UID: <code>{html.escape(str(game_id))}</code>\n\n"
+                "<b>Nenhum like foi entregue</b>\n"
+                f"ID: <code>{html.escape(str(game_id))}</code>\n\n"
                 "Este ID já atingiu o limite de likes que pode receber hoje. "
                 "Tente novamente amanhã.",
                 reply_markup=await _add_group_markup(message.bot),
@@ -209,8 +209,8 @@ async def _do_send_like(
 
     if data.get("probably_sent"):
         await status_msg.edit_text(
-            "✅ <b>Pedido recebido!</b>\n"
-            f"🆔 UID: <code>{game_id}</code>\n\n"
+            "<b>Pedido recebido!</b>\n"
+            f"ID: <code>{game_id}</code>\n\n"
             "O serviço confirmou o envio de forma incompleta, mas os likes "
             "provavelmente já foram entregues. Confira o perfil em alguns minutos.",
             reply_markup=await _add_group_markup(message.bot),
@@ -219,7 +219,7 @@ async def _do_send_like(
 
     if data.get("delivery_unknown"):
         await status_msg.edit_text(
-            "⚠️ O serviço de likes respondeu de forma incompleta. "
+            "O serviço de likes respondeu de forma incompleta. "
             "Confira o perfil em alguns minutos antes de tentar de novo.",
             reply_markup=await _add_group_markup(message.bot),
         )
@@ -227,14 +227,14 @@ async def _do_send_like(
 
     if result.status == 400:
         await status_msg.edit_text(
-            f"❌ {html.escape(error or 'Parâmetros inválidos para envio de likes.')}",
+            f"{html.escape(error or 'Parâmetros inválidos para envio de likes.')}",
             reply_markup=await _add_group_markup(message.bot),
         )
         return
 
     if result.status in (401, 403):
         await status_msg.edit_text(
-            "⚠️ O serviço de likes está temporariamente indisponível. "
+            "O serviço de likes está temporariamente indisponível. "
             "Avise um administrador.",
             reply_markup=await _add_group_markup(message.bot),
         )
@@ -250,7 +250,7 @@ async def _do_send_like(
             await status_msg.edit_text(texts.LIKE_NOT_FOUND, reply_markup=await _add_group_markup(message.bot))
         else:
             await status_msg.edit_text(
-                "⚠️ Não foi possível confirmar o perfil desse ID agora. "
+                "Não foi possível confirmar o perfil desse ID agora. "
                 "Tente novamente em alguns minutos. Nenhum envio foi confirmado.",
                 reply_markup=await _add_group_markup(message.bot),
             )
@@ -262,7 +262,7 @@ async def _do_send_like(
             texts.LIKE_ALREADY.format(
                 game_id=game_id,
                 cooldown=(
-                    f"⏱ {html.escape(str(cooldown_text))}"
+                    f"{html.escape(str(cooldown_text))}"
                     if cooldown_text
                     else ""
                 ),
@@ -273,14 +273,14 @@ async def _do_send_like(
 
     if result.status == 429:
         await status_msg.edit_text(
-            f"⏳ {html.escape(error or 'Limite do serviço atingido. Tente novamente em instantes.')}",
+            f"{html.escape(error or 'Limite do serviço atingido. Tente novamente em instantes.')}",
             reply_markup=await _add_group_markup(message.bot),
         )
         return
 
     if result.status == 503:
         await status_msg.edit_text(
-            f"⏳ {html.escape(error or 'Serviço temporariamente indisponível. Tente novamente em instantes.')}",
+            f"{html.escape(error or 'Serviço temporariamente indisponível. Tente novamente em instantes.')}",
             reply_markup=await _add_group_markup(message.bot),
         )
         return
@@ -288,14 +288,14 @@ async def _do_send_like(
     if result.status == 0:
         # Falha de rede/transporte: nunca mostra a exceção crua ao usuário.
         await status_msg.edit_text(
-            "⚠️ Não consegui falar com o serviço de likes agora. "
+            "Não consegui falar com o serviço de likes agora. "
             "Tente novamente em alguns minutos.",
             reply_markup=await _add_group_markup(message.bot),
         )
         return
 
     if error:
-        await status_msg.edit_text(f"❌ {html.escape(error)}", reply_markup=await _add_group_markup(message.bot))
+        await status_msg.edit_text(f"{html.escape(error)}", reply_markup=await _add_group_markup(message.bot))
         return
 
     await status_msg.edit_text(texts.GENERIC_ERROR, reply_markup=await _add_group_markup(message.bot))
@@ -331,7 +331,7 @@ async def cmd_like(
             rental = await db.active_rental_for_chat(message.chat.id)
             if not rental:
                 await message.reply(
-                    "🔒 <b>Bot sem licença ativa neste grupo.</b>\n\n"
+                    "<b>Bot sem licença ativa neste grupo.</b>\n\n"
                     "Para usar o envio de likes aqui, alugue o bot pelo menu "
                     "no privado e vincule a licença a este grupo.",
                     reply_markup=await _add_group_markup(message.bot),
@@ -359,20 +359,20 @@ async def cmd_like(
     game_ids = [g for g in game_ids if _valid_like_uid(g)]
     if not game_ids:
         await message.reply(
-            "⚠️ ID inválido. Envie somente números, de 8 a 11 dígitos.",
+            "ID inválido. Envie somente números, de 8 a 11 dígitos.",
             reply_markup=await _add_group_markup(message.bot),
         )
         return
     if len(game_ids) > MAX_IDS_PER_COMMAND:
         await message.reply(
-            f"⚠️ Envie no máximo <b>{MAX_IDS_PER_COMMAND} IDs</b> por comando. "
+            f"Envie no máximo <b>{MAX_IDS_PER_COMMAND} IDs</b> por comando. "
             "Vou enviar para os primeiros agora; mande o resto em outro <code>/like</code>.",
             reply_markup=await _add_group_markup(message.bot),
         )
         game_ids = game_ids[:MAX_IDS_PER_COMMAND]
     if invalid:
         await message.reply(
-            "⚠️ Ignorei ID(s) inválido(s): "
+            "Ignorei ID(s) inválido(s): "
             + ", ".join(f"<code>{html.escape(g)}</code>" for g in invalid[:10]),
             reply_markup=await _add_group_markup(message.bot),
         )
@@ -382,7 +382,7 @@ async def cmd_like(
         allowed, remaining = await db.acquire_like_slot(message.from_user.id)
         if not allowed and remaining < 0:
             await message.reply(
-                "⏳ Seu envio anterior ainda está em andamento. Aguarde alguns instantes.",
+                "Seu envio anterior ainda está em andamento. Aguarde alguns instantes.",
                 reply_markup=await _add_group_markup(bot),
             )
             return
@@ -400,7 +400,7 @@ async def cmd_like(
                 wait_text = f"{seconds}s"
 
             await message.reply(
-                "⏳ <b>Limite semanal atingido.</b>\n\n"
+                "<b>Limite semanal atingido.</b>\n\n"
                 f"Cada pessoa pode fazer <b>{db.LIKE_FREE_PER_WINDOW} envios grátis de 220 likes por semana</b>.\n"
                 f"Você poderá usar novamente em <b>{wait_text}</b>.\n\n"
                 "Com o VIP você envia sem esse limite. Toque em <b>Adquirir VIP</b>.",
@@ -423,7 +423,7 @@ async def cmd_like(
                 logger.exception("Falha no /like VIP uid=%s", gid)
                 try:
                     await message.reply(
-                        f"⚠️ Não consegui enviar para <code>{gid}</code> agora. Tente de novo em instantes.",
+                        f"Não consegui enviar para <code>{gid}</code> agora. Tente de novo em instantes.",
                         reply_markup=await _add_group_markup(bot),
                     )
                 except Exception:  # noqa: BLE001
@@ -475,11 +475,11 @@ async def cmd_like2(
             else f"{credits} ENVIO(S) LIBERADO(S)"
         )
         await message.reply(
-            f"🔥 <b>LIKE2 • {perfil}</b>\n\n"
+            f"<b>LIKE2 • {perfil}</b>\n\n"
             "Use assim:\n"
             "<code>/like2 SEU_ID</code>\n\n"
-            "✅ Pode usar em grupos.\n"
-            "✅ Envio direto e automático.",
+            "Pode usar em grupos.\n"
+            "Envio direto e automático.",
             reply_markup=await _add_group_markup(message.bot),
         )
         return
@@ -488,7 +488,7 @@ async def cmd_like2(
     # Quem não passar daqui NÃO chega à FFHub.
     if arg and not has_direct_access:
         await message.reply(
-            "🔒 <b>LIKE2 exclusivo para VIP2</b>\n"
+            "<b>LIKE2 exclusivo para VIP2</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Você não possui acesso VIP2 ativo nem envios liberados.\n\n"
             "Nenhuma requisição foi enviada.\n"
@@ -502,7 +502,7 @@ async def cmd_like2(
         game_id = clean_game_id(arg.split()[0])
         if not _valid_like_uid(game_id):
             await message.reply(
-                "⚠️ ID inválido. Envie somente números, de 8 a 11 dígitos.\n"
+                "ID inválido. Envie somente números, de 8 a 11 dígitos.\n"
                 "Exemplo: <code>/like2 813856263</code>",
                 reply_markup=await _add_group_markup(message.bot),
             )
@@ -510,7 +510,7 @@ async def cmd_like2(
 
         if not ffhub_shop.configured:
             await message.reply(
-                "⚠️ <b>LIKE2 temporariamente indisponível.</b>\n\n"
+                "<b>LIKE2 temporariamente indisponível.</b>\n\n"
                 "A integração ainda não está configurada.",
                 reply_markup=await _add_group_markup(message.bot),
             )
@@ -536,7 +536,7 @@ async def cmd_like2(
                     wait_text = f"{seconds}s"
 
                 await message.reply(
-                    "⏳ <b>Limite diário do VIP2 atingido.</b>\n\n"
+                    "<b>Limite diário do VIP2 atingido.</b>\n\n"
                     "Seu VIP2 permite <b>1 envio de Like2 a cada 24 horas</b>.\n"
                     f"Você poderá enviar novamente em <b>{wait_text}</b>.",
                     reply_markup=await _add_group_markup(message.bot),
@@ -547,7 +547,7 @@ async def cmd_like2(
             credit_used = await db.consume_like2_credit(message.from_user.id)
             if not credit_used:
                 await message.reply(
-                    "🔒 <b>Seus envios de Like2 acabaram.</b>\n\n"
+                    "<b>Seus envios de Like2 acabaram.</b>\n\n"
                     "Nenhuma requisição foi enviada.",
                     reply_markup=await _add_group_markup(message.bot),
                 )
@@ -559,7 +559,7 @@ async def cmd_like2(
             if credit_used:
                 await db.refund_like2_credit(message.from_user.id)
 
-        status_msg = await message.reply("🔥 Enviando Like2...", reply_markup=await _add_group_markup(message.bot))
+        status_msg = await message.reply("Enviando Like2...", reply_markup=await _add_group_markup(message.bot))
         started_at = time.perf_counter()
         access_type = (
             "owner"
@@ -590,10 +590,10 @@ async def cmd_like2(
                 elapsed,
             )
             await status_msg.edit_text(
-                "⏱️ <b>LIKE2 sem resposta do servidor</b>\n\n"
-                f"🆔 UID: <code>{game_id}</code>\n"
+                "<b>LIKE2 sem resposta do servidor</b>\n\n"
+                f"ID: <code>{game_id}</code>\n"
                 "A API não respondeu em até <b>60 segundos</b>.\n\n"
-                "⚠️ Não vou repetir automaticamente para evitar envio duplicado.",
+                "Não vou repetir automaticamente para evitar envio duplicado.",
                 reply_markup=await _add_group_markup(message.bot),
             )
             return
@@ -601,9 +601,9 @@ async def cmd_like2(
             await _undo_reservation()
             logger.exception("Erro inesperado no /like2 uid=%s", game_id)
             await status_msg.edit_text(
-                "❌ <b>Erro no LIKE2</b>\n\n"
-                f"🆔 UID: <code>{game_id}</code>\n"
-                "⚠️ Não foi possível concluir o envio agora. Tente novamente mais tarde.",
+                "<b>Erro no LIKE2</b>\n\n"
+                f"ID: <code>{game_id}</code>\n"
+                "Não foi possível concluir o envio agora. Tente novamente mais tarde.",
                 reply_markup=await _add_group_markup(message.bot),
             )
             return
@@ -623,8 +623,8 @@ async def cmd_like2(
         if not result.ok and data.get("delivery_unknown"):
             await _undo_reservation()
             await status_msg.edit_text(
-                "⚠️ <b>LIKE2: resposta incompleta</b>\n\n"
-                f"🆔 UID: <code>{game_id}</code>\n"
+                "<b>LIKE2: resposta incompleta</b>\n\n"
+                f"ID: <code>{game_id}</code>\n"
                 "O serviço cortou a resposta antes do fim. Os likes podem ter sido "
                 "enviados; confira o perfil antes de tentar de novo.",
                 reply_markup=await _add_group_markup(message.bot),
@@ -642,9 +642,9 @@ async def cmd_like2(
                 or "Não foi possível concluir o envio."
             )
             await status_msg.edit_text(
-                "❌ <b>LIKE2 não enviado</b>\n\n"
-                f"🆔 UID: <code>{game_id}</code>\n"
-                f"⚠️ {html.escape(str(error))}",
+                "<b>LIKE2 não enviado</b>\n\n"
+                f"ID: <code>{game_id}</code>\n"
+                f"{html.escape(str(error))}",
                 reply_markup=await _add_group_markup(message.bot),
             )
             return
@@ -661,26 +661,26 @@ async def cmd_like2(
         elapsed = time.perf_counter() - started_at
 
         lines = [
-            "💚 <b>LIKE2 ENVIADO</b>",
+            "<b>LIKE2 ENVIADO</b>",
             "━━━━━━━━━━━━━━━━━━━━",
-            f"👤 Jogador: <b>{html.escape(str(nick))}</b>",
-            f"🆔 UID: <code>{game_id}</code>",
+            f"Jogador: <b>{html.escape(str(nick))}</b>",
+            f"ID: <code>{game_id}</code>",
         ]
         if before is not None:
-            lines.append(f"📊 Likes antes: <b>{html.escape(str(before))}</b>")
+            lines.append(f"Likes antes: <b>{html.escape(str(before))}</b>")
         if after is not None:
-            lines.append(f"📈 Likes agora: <b>{html.escape(str(after))}</b>")
+            lines.append(f"Likes agora: <b>{html.escape(str(after))}</b>")
         lines.extend(
             [
-                f"❤️ Enviados: <b>+{html.escape(str(sent_display))}</b>",
-                f"⚡ Tempo: <b>{elapsed:.2f}s</b>",
+                f"Enviados: <b>+{html.escape(str(sent_display))}</b>",
+                f"Tempo: <b>{elapsed:.2f}s</b>",
                 "",
-                f"✅ Envio concluído via <b>{'DONO' if is_owner else 'VIP2' if vip2_slot_reserved else 'ENVIO LIBERADO'}</b>.",
+                f"Envio concluído via <b>{'DONO' if is_owner else 'VIP2' if vip2_slot_reserved else 'ENVIO LIBERADO'}</b>.",
             ]
         )
         if credit_used:
             lines.append(
-                f"🎟️ Envios restantes: <b>{await db.get_like2_credits(message.from_user.id)}</b>"
+                f"Envios restantes: <b>{await db.get_like2_credits(message.from_user.id)}</b>"
             )
         await status_msg.edit_text("\n".join(lines), reply_markup=await _add_group_markup(message.bot))
         try:
@@ -704,14 +704,14 @@ async def cmd_like2(
     # O Auto Like 500 está disponível somente no menu principal novo.
     if message.chat.type == "private":
         await message.answer(
-            "💎 <b>Auto Like 500</b>\n\n"
+            "<b>Auto Like 500</b>\n\n"
             "A loja antiga do /like2 foi removida.\n"
             "Use o menu principal abaixo:",
             reply_markup=main_menu(False, await user_lang(db, message.from_user)),
         )
     else:
         await message.reply(
-            "ℹ️ O Auto Like 500 agora é comprado pelo menu privado do bot.\n"
+            "O Auto Like 500 agora é comprado pelo menu privado do bot.\n"
             "Abra o privado e use <code>/start</code>.",
             reply_markup=await _add_group_markup(message.bot),
         )

@@ -28,9 +28,9 @@ async def group_help_text(bot: Bot) -> str:
     except Exception:  # noqa: BLE001
         mention = ""
     return (
-        "👋 <b>Estou ativo neste grupo!</b>\n\n"
-        f"❤️ <code>/like{mention} SEU_ID</code> — envio de likes\n"
-        f"🆔 <code>/id{mention}</code> — seu ID do Telegram\n\n"
+        "<b>Estou ativo neste grupo!</b>\n\n"
+        f"<code>/like{mention} SEU_ID</code> — envio de likes\n"
+        f"<code>/id{mention}</code> — seu ID do Telegram\n\n"
         "Compras e aluguel do bot: abra meu privado e envie /start."
     )
 
@@ -43,8 +43,10 @@ async def _menu_media(db: Database, config: Config) -> str:
     return override or config.menu_banner
 
 
-async def _customer_welcome(db: Database, config: Config, user_id: int, lang: str) -> str:
-    return await welcome_text(db, config.shop_name, user_id, lang)
+async def _customer_welcome(
+    db: Database, config: Config, user_id: int, lang: str, name: str = ""
+) -> str:
+    return await welcome_text(db, config.shop_name, user_id, lang, name)
 
 
 def _is_admin(user_id: int, config: Config) -> bool:
@@ -105,15 +107,15 @@ async def cmd_start(
                         ZoneInfo("America/Sao_Paulo"),
                     ).strftime("%d/%m/%Y às %H:%M")
                 await message.answer(
-                    "🤖 <b>AURORA SYSTEM ATIVADO NESTE GRUPO</b>\n"
+                    "<b>AURORA SYSTEM ATIVADO NESTE GRUPO</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📄 Licença: <code>#{rental_id}</code>\n"
-                    f"📆 Válida até: <b>{expires_text}</b>\n\n"
-                    "✅ O aluguel foi vinculado a este grupo."
+                    f"Licença: <code>#{rental_id}</code>\n"
+                    f"Válida até: <b>{expires_text}</b>\n\n"
+                    "O aluguel foi vinculado a este grupo."
                 )
             else:
                 await message.answer(
-                    "⚠️ Não consegui vincular essa licença a este grupo.\n"
+                    "Não consegui vincular essa licença a este grupo.\n"
                     "Confirme que você está usando a conta que comprou o aluguel."
                 )
             return
@@ -137,7 +139,7 @@ async def cmd_start(
     await send_menu(
         message,
         await _menu_media(db, config),
-        await _customer_welcome(db, config, message.from_user.id, lang),
+        await _customer_welcome(db, config, message.from_user.id, lang, message.from_user.first_name or ""),
         main_menu(False, lang),
     )
 
@@ -158,7 +160,7 @@ async def cmd_menu(
     await send_menu(
         message,
         await _menu_media(db, config),
-        await _customer_welcome(db, config, message.from_user.id, lang),
+        await _customer_welcome(db, config, message.from_user.id, lang, message.from_user.first_name or ""),
         main_menu(False, lang),
     )
 
@@ -178,19 +180,38 @@ async def _open_customer_home(
     lang = await user_lang(db, query.from_user)
     await edit_screen(
         query,
-        await _customer_welcome(db, config, query.from_user.id, lang),
+        await _customer_welcome(db, config, query.from_user.id, lang, query.from_user.first_name or ""),
         main_menu(False, lang),
     )
 
 
 @router.callback_query(F.data == "menu:products")
-async def cb_products(query: CallbackQuery, db: Database) -> None:
+async def cb_products(query: CallbackQuery, db: Database, config: Config) -> None:
     try:
         await query.answer()
     except Exception:
         pass
     lang = await user_lang(db, query.from_user)
-    await edit_screen(query, t(lang, "products_title"), products_menu(lang))
+    prices: dict[str, float] = {}
+    try:
+        from app.catalog import price_for_user, resolve_products
+
+        resolved = await resolve_products(config, db)
+        for code in (
+            "autolike220", "autolike500", "likes2k", "passe",
+            "bot_rental", "reseller_access",
+        ):
+            rp = resolved.get(code)
+            if rp:
+                price, _, _ = await price_for_user(db, rp, query.from_user.id)
+                prices[code] = float(price)
+    except Exception:  # noqa: BLE001
+        prices = {}
+    balance = await db.get_balance_cents(query.from_user.id)
+    text = t(lang, "products_title") + (
+        f"\n\nSeu saldo: <b>R$ {format_price(balance / 100)}</b>"
+    )
+    await edit_screen(query, text, products_menu(lang, prices))
 
 
 @router.callback_query(F.data == "menu:lang")
@@ -228,7 +249,7 @@ async def cb_set_language(
         await send_menu(
             msg,
             await _menu_media(db, config),
-            await _customer_welcome(db, config, query.from_user.id, lang),
+            await _customer_welcome(db, config, query.from_user.id, lang, query.from_user.first_name or ""),
             main_menu(False, lang),
         )
         return
@@ -263,11 +284,11 @@ async def cb_giftcard(
         ttl_seconds=600,
     )
     await query.message.answer(
-        "🎁 <b>RESGATAR GIFT CARD</b>\n"
+        "<b>RESGATAR GIFT CARD</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Responda esta mensagem com o código do Gift Card.\n\n"
         "Exemplo: <code>AURORA-ABCD-1234</code>\n"
-        "\n🔧 REF: GIFT",
+        "\nREF: GIFT",
         reply_markup=ForceReply(
             selective=True,
             input_field_placeholder="Digite o código",
@@ -286,15 +307,15 @@ async def _redeem_gift(
     )
     await db.clear_customer_pending_input(message.from_user.id)
     if not ok:
-        await message.reply(f"⚠️ {reason}")
+        await message.reply(f"{reason}")
         return
 
     await message.reply(
-        "🎁 <b>GIFT CARD RESGATADO!</b>\n"
+        "<b>GIFT CARD RESGATADO!</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 Crédito recebido: <b>R$ {format_price(amount_cents / 100)}</b>\n"
-        f"👛 Saldo atual: <b>R$ {format_price(balance_cents / 100)}</b>\n\n"
-        "✅ O valor já pode ser usado nas compras do bot.",
+        f"Crédito recebido: <b>R$ {format_price(amount_cents / 100)}</b>\n"
+        f"Saldo atual: <b>R$ {format_price(balance_cents / 100)}</b>\n\n"
+        "O valor já pode ser usado nas compras do bot.",
         reply_markup=back_home(),
     )
 
@@ -308,7 +329,7 @@ async def giftcard_reply(
         return
     code = (message.text or "").strip()
     if not code:
-        await message.reply("⚠️ Envie o código do Gift Card.")
+        await message.reply("Envie o código do Gift Card.")
         return
     await _redeem_gift(message, db, code)
 
@@ -365,7 +386,7 @@ async def cb_passe_entry(
         product = config.products.get("passe")
         if not product:
             await query.message.answer(
-                "⚠️ Passe de Elite indisponível no momento.",
+                "Passe de Elite indisponível no momento.",
                 reply_markup=back_home(),
             )
             return
@@ -374,21 +395,35 @@ async def cb_passe_entry(
         if not (private_key or config.passe_api_key):
             await edit_screen(
                 query,
-                "⚠️ <b>Passe de Elite temporariamente indisponível.</b>\n\n"
-                "A integração de entrega ainda não está configurada.",
+                "<b>Passe de Elite temporariamente indisponível.</b>\n\n"
+                "Volte em alguns minutos ou fale com o suporte em "
+                "<b>Ajuda e suporte</b>. Nada foi cobrado.",
                 back_home(),
             )
             return
 
+        from app.catalog import price_for_user, resolve_product
+
+        rp = await resolve_product(config, db, "passe")
+        price_line = ""
+        if rp:
+            price, _, _ = await price_for_user(db, rp, query.from_user.id)
+            balance = await db.get_balance_cents(query.from_user.id)
+            price_line = (
+                f"Valor: <b>R$ {format_price(price)}</b>\n"
+                f"Seu saldo: <b>R$ {format_price(balance / 100)}</b>\n\n"
+            )
         await state.set_state(PurchaseFlow.waiting_id)
         await state.update_data(product_code="passe")
         await edit_screen(
             query,
-            "🎟️ <b>PASSE DE ELITE</b>\n"
+            "<b>PASSE DE ELITE</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Envie agora o <b>UID</b> da conta que vai receber o passe.\n\n"
-            "Depois de validar o UID, o bot mostra o valor e as opções "
-            "de pagamento por PIX ou saldo.",
+            f"{price_line}"
+            "Envie agora o <b>ID</b> da conta que vai receber o passe "
+            "(só números).\n\n"
+            "Depois de conferir o ID, você confirma e escolhe pagar "
+            "com Pix ou saldo.",
             cancel_only(),
         )
     except Exception:
@@ -399,7 +434,7 @@ async def cb_passe_entry(
         )
         try:
             await query.message.answer(
-                "⚠️ Não consegui abrir o Passe de Elite agora. "
+                "Não consegui abrir o Passe de Elite agora. "
                 "Tente novamente pelo /start.",
                 reply_markup=back_home(),
             )
@@ -446,7 +481,7 @@ async def cb_like_info(query: CallbackQuery) -> None:
 async def cb_my_id(query: CallbackQuery) -> None:
     await edit_screen(
         query,
-        "🆔 <b>Seu ID do Telegram</b>\n\n"
+        "<b>Seu ID do Telegram</b>\n\n"
         f"<code>{query.from_user.id}</code>\n\n"
         "Toque e segure no número para copiar.",
         back_home(),
@@ -474,7 +509,7 @@ async def cmd_activate_rental(
     try:
         rental_id = int(parts[1].strip().lstrip("#"))
     except ValueError:
-        await message.reply("⚠️ ID de licença inválido.")
+        await message.reply("ID de licença inválido.")
         return
 
     ok = await db.bind_bot_rental(
@@ -484,22 +519,38 @@ async def cmd_activate_rental(
     )
     if not ok:
         await message.reply(
-            "⚠️ Essa licença não está disponível para sua conta ou já expirou."
+            "Essa licença não está disponível para sua conta ou já expirou."
         )
         return
 
     await message.reply(
-        "✅ <b>ALUGUEL ATIVADO NESTE GRUPO</b>\n"
-        f"📄 Licença: <code>#{rental_id}</code>"
+        "<b>ALUGUEL ATIVADO NESTE GRUPO</b>\n"
+        f"Licença: <code>#{rental_id}</code>"
     )
 
 
 @router.message(Command("id", "meuid"))
 async def cmd_my_id(message: Message) -> None:
     await message.reply(
-        "🆔 <b>Seu ID do Telegram</b>\n\n"
+        "<b>Seu ID do Telegram</b>\n\n"
         f"<code>{message.from_user.id}</code>"
     )
+
+
+ORDER_STATUS_LABELS = {
+    "pending": "Aguardando pagamento",
+    "paid": "Pago, preparando",
+    "awaiting_id": "Pago, aguardando seu ID",
+    "active": "Ativo",
+    "delivered": "Entregue",
+    "failed": "Não concluído",
+    "expired": "Expirado",
+    "sending": "Enviando",
+    "processing": "Processando",
+    "review": "Em análise pela equipe",
+    "refunded": "Valor devolvido ao saldo",
+    "reserved": "Reservado para as 04:10",
+}
 
 
 @router.callback_query(F.data == "menu:orders")
@@ -511,54 +562,52 @@ async def cb_orders(query: CallbackQuery, db: Database, config: Config) -> None:
     orders = await db.recent_orders(limit=100)
     mine = [o for o in orders if o["user_id"] == query.from_user.id][:10]
     if not mine:
-        text = "📦 <b>Meus pedidos</b>\n\nVocê ainda não tem pedidos."
+        text = (
+            "<b>MEUS PEDIDOS</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Você ainda não tem pedidos.\n\n"
+            "Toque em <b>Comprar</b> no menu para fazer o primeiro."
+        )
     else:
-        lines = ["📦 <b>Seus últimos pedidos</b>\n━━━━━━━━━━━━━━━━━━━━"]
-        status_emoji = {
-            "pending": "⏳",
-            "paid": "💳",
-            "awaiting_id": "🆔",
-            "active": "🟢",
-            "delivered": "✅",
-            "failed": "⚠️",
-            "expired": "❌",
-            "sending": "⏳",
-            "processing": "💎",
-            "review": "🔎",
-            "refunded": "↩️",
-        }
+        lines = [
+            "<b>MEUS PEDIDOS</b>",
+            "━━━━━━━━━━━━━━━━━━━━",
+            "Seus últimos pedidos, do mais recente:",
+            "",
+        ]
         for o in mine:
             product = config.products.get(o["product_code"])
             title = product.title if product else o["product_code"]
-            if o["product_code"] == "kasane_produto":
+            if o["product_code"] in {"kasane_produto", "gift"}:
                 import json as _json
+
                 try:
                     _meta = _json.loads(o.get("metadata") or "{}")
-                    if _meta.get("nome"):
-                        title = f"🛍️ {html.escape(str(_meta['nome']))}"
+                    _name = _meta.get("nome") or _meta.get("gift_name")
+                    if _name:
+                        title = html.escape(str(_name))
                 except (TypeError, ValueError):
                     pass
-            if o["product_code"] == "gift":
-                import json as _json
-                try:
-                    _meta = _json.loads(o.get("metadata") or "{}")
-                    if _meta.get("gift_name"):
-                        title = f"🎁 {html.escape(str(_meta['gift_name']))}"
-                except (TypeError, ValueError):
-                    pass
-            emoji = status_emoji.get(o["status"], "•")
+            status = ORDER_STATUS_LABELS.get(o["status"], o["status"])
             uid = str(o.get("game_id") or "").strip()
-            uid_text = f"<code>{uid}</code>" if uid else "aguardando"
             days = int(o.get("plan_days") or 0)
-            days_text = f" · {days} dias" if days > 0 else ""
-            payment_text = payment_method_label(o.get("paid_with"))
+            detail = []
+            if uid:
+                detail.append(f"ID <code>{html.escape(uid)}</code>")
+            if days > 0:
+                detail.append(f"{days} dias")
+            detail.append(payment_method_label(o.get("paid_with")))
             lines.append(
-                f"{emoji} #{o['id']} — {title}\n"
-                f"    UID: {uid_text}{days_text}\n"
-                f"    R$ {format_price(float(o['amount']))} · "
-                f"{payment_text} · {o['status']}"
+                f"<b>#{o['id']} — {title}</b>\n"
+                f"R$ {format_price(float(o['amount']))} · {' · '.join(detail)}\n"
+                f"Status: <b>{status}</b>"
             )
-        text = "\n".join(lines)
+            lines.append("")
+        lines.append(
+            "Dúvida sobre um pedido? Toque em <b>Ajuda e suporte</b> "
+            "e informe o número (#)."
+        )
+        text = "\n".join(lines).rstrip()
     await edit_screen(query, text, back_home())
 
 
@@ -573,7 +622,7 @@ async def cb_cancel(
     lang = await user_lang(db, query.from_user)
     await edit_screen(
         query,
-        await _customer_welcome(db, config, query.from_user.id, lang),
+        await _customer_welcome(db, config, query.from_user.id, lang, query.from_user.first_name or ""),
         main_menu(False, lang),
     )
     await query.answer(t(lang, "cancelled"))
