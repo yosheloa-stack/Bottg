@@ -225,7 +225,7 @@ def test_2k_sem_chave_devolve_e_avisa_dono(tmp_path):
         asyncio.run(deliver_likesystem_2k(bot, db, api, order, config))
     assert exc.value.kind == "refunded"
     assert asyncio.run(db.get_balance_cents(USER)) == 1400
-    assert any("Chave do envio 2K" in text for _, text in bot.messages)
+    assert any("Usuário/senha do Like System" in text for _, text in bot.messages)
 
 
 # ---------------------------------------------------------------------------
@@ -323,8 +323,8 @@ def test_painel_chave_mascarada_e_aplicada(tmp_path):
     config = load_config()
     object.__setattr__(config, "admin_ids", [OWNER])
     state = FakeState()
-    asyncio.run(state.update_data(own_action="key:likesystem"))
-    api = SimpleNamespace(_key="")
+    asyncio.run(state.update_data(own_action="key:ls_senha"))
+    api = SimpleNamespace(_senha="", set_senha=lambda v: setattr(api, "_senha", v))
     message = FakeMessage("chave-secreta-123456789")
     asyncio.run(owner_panel.receive_value(
         message, state, config, db, FakeBot(), kasane_produtos=None,
@@ -334,8 +334,8 @@ def test_painel_chave_mascarada_e_aplicada(tmp_path):
     assert "chave-secreta-123456789" not in text
     assert "chav…6789" in text
     assert message.deleted is True
-    assert api._key == "chave-secreta-123456789"
-    assert asyncio.run(db.get_owner_setting("LIKESYSTEM_API_KEY")) == "chave-secreta-123456789"
+    assert api._senha == "chave-secreta-123456789"
+    assert asyncio.run(db.get_owner_setting("LS_SENHA")) == "chave-secreta-123456789"
 
 
 def test_painel_so_dono(tmp_path):

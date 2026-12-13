@@ -355,6 +355,8 @@ def _failure_is_definite(result) -> bool:
     Timeout/rede (status 0), 408, 429 e 5xx são incertos: o envio pode ter
     acontecido, então o pedido vai para análise em vez de estorno cego.
     """
+    if getattr(result, "incerto", False):
+        return False
     status = int(getattr(result, "status", 0) or 0)
     if status == 0 or status in {408, 429} or status >= 500:
         return False
@@ -445,12 +447,16 @@ async def deliver_likesystem_2k(
                 description=f"Estorno do pedido #{order_id} (2000 Likes)",
             )
             await db.update_order_status(order_id, "refunded", detail)
-            if not likesystem_api.configured or int(result.status or 0) in {401, 403}:
+            if (
+                not likesystem_api.configured
+                or getattr(result, "nao_configurado", False)
+                or getattr(result, "credencial", False)
+            ):
                 await _alert_2k_admins(
                     bot, config, order,
-                    "Chave do envio 2K ausente ou recusada. "
+                    "Usuário/senha do Like System ausentes ou recusados. "
                     "Confira em Painel do dono > Chaves e URLs > "
-                    "Chave 2000 Likes. " + detail,
+                    "Usuário Like System / Senha Like System.",
                 )
             raise Like2kFailure(
                 "refunded",

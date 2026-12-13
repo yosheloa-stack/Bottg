@@ -64,7 +64,8 @@ MAIN_HELP = {code: help_text for code, _, help_text in MAIN_PRODUCTS}
 
 # Chaves/URLs editáveis: alias -> (setting, rótulo, explicação, é_url)
 KEYS: dict[str, tuple[str, str, str, bool]] = {
-    "likesystem": ("LIKESYSTEM_API_KEY", "Chave 2000 Likes", "Chave do envio de 2.000 likes. Sem ela, o 2000 Likes fica indisponível e compra que falhar é devolvida ao saldo do cliente.", False),
+    "ls_usuario": ("LS_USUARIO", "Usuário Like System", "Usuário do painel Like System, usado no envio de 2.000 likes. Sem usuário e senha, o 2000 Likes fica indisponível pro cliente.", False),
+    "ls_senha": ("LS_SENHA", "Senha Like System", "Senha do painel Like System. A mensagem é apagada e o valor nunca aparece no painel. Sem ela, o 2000 Likes fica indisponível.", False),
     "ffhub": ("FFHUB_API_KEY", "Chave Auto Like 500 / presentes", "Chave usada no Auto Like 500, presentes, diamantes antigos e Snickers.", False),
     "autosystem": ("AUTOSYSTEM_API_KEY", "Chave Auto Like 220", "Chave usada nos envios diários do Auto Like 220.", False),
     "passe": ("PASSE_API_KEY", "Chave Passe de Elite", "Chave de entrega do Passe de Elite.", False),
@@ -889,7 +890,8 @@ async def cb_cmds(query: CallbackQuery, config: Config) -> None:
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Continuam funcionando, mas o caminho principal é o painel:\n\n"
         "<code>/preco 2k 14,00</code> · <code>/estoque 220 -1</code>\n"
-        "<code>/setkey likesystem CHAVE</code>\n"
+        "<code>/setkey ls_usuario USUARIO</code>\n"
+            "<code>/setkey ls_senha SENHA</code>\n"
         "<code>/produtos</code> · <code>/catalogoloja</code>\n"
         "<code>/reembolsar PEDIDO</code> · <code>/concluir PEDIDO</code>\n"
         "<code>/vip</code> · <code>/vip2</code> · <code>/liberarlike2</code>\n"
@@ -1007,8 +1009,10 @@ async def _apply_key_live(alias: str, value: str, services: dict) -> None:
         services["passe"]._key = value
     elif alias == "likes" and services.get("likes_api"):
         services["likes_api"]._key = value
-    elif alias == "likesystem" and services.get("likesystem_api"):
-        services["likesystem_api"]._key = value
+    elif alias == "ls_usuario" and services.get("likesystem_api"):
+        services["likesystem_api"].set_usuario(value)
+    elif alias == "ls_senha" and services.get("likesystem_api"):
+        services["likesystem_api"].set_senha(value)
     elif alias == "ia" and services.get("support_ai"):
         services["support_ai"]._key = value
     elif alias == "hublike_url" and services.get("hublike_api"):

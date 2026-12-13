@@ -66,7 +66,8 @@ OWNER_SETTING_LABELS = {
     "PASSE_API_KEY": "Passe API Key",
     "MERCADOPAGO_ACCESS_TOKEN": "Mercado Pago Access Token",
     "SQUARECLOUD_AI_KEY": "Square Cloud AI Key (suporte)",
-    "LIKESYSTEM_API_KEY": "LikeSystem API Key",
+    "LS_USUARIO": "Usuário Like System",
+    "LS_SENHA": "Senha Like System",
 }
 
 
@@ -561,7 +562,8 @@ async def cmd_setkey(
             "Use no privado:\n"
             "<code>/setkey ffhub SUA_CHAVE</code>\n"
             "<code>/setkey autosystem SUA_CHAVE</code>\n"
-            "<code>/setkey likesystem SUA_CHAVE</code>\n"
+            "<code>/setkey ls_usuario USUARIO</code>\n"
+            "<code>/setkey ls_senha SENHA</code>\n"
             "<code>/setkey mp ACCESS_TOKEN</code>\n"
             "<code>/setkey passe SUA_CHAVE</code>\n"
             "<code>/setkey ia SUA_CHAVE</code>\n"
@@ -579,7 +581,8 @@ async def cmd_setkey(
         "mercadopago": "MERCADOPAGO_ACCESS_TOKEN",
         "passe": "PASSE_API_KEY",
         "likes": "LIKES_API_KEY",
-        "likesystem": "LIKESYSTEM_API_KEY",
+        "ls_usuario": "LS_USUARIO",
+        "ls_senha": "LS_SENHA",
         "ia": "SQUARECLOUD_AI_KEY",
         "ai": "SQUARECLOUD_AI_KEY",
         "hublike": "HUBLIKE_URL",
@@ -601,8 +604,10 @@ async def cmd_setkey(
         passe._key = value
     elif key == "LIKES_API_KEY":
         likes_api._key = value
-    elif key == "LIKESYSTEM_API_KEY":
-        likesystem_api._key = value
+    elif key == "LS_USUARIO":
+        likesystem_api.set_usuario(value)
+    elif key == "LS_SENHA":
+        likesystem_api.set_senha(value)
     elif key == "SQUARECLOUD_AI_KEY":
         support_ai._key = value
     elif key == "HUBLIKE_URL":

@@ -65,7 +65,8 @@ class Config:
     ffhub_base_url: str
     ffhub_api_key: str
     likesystem_base_url: str
-    likesystem_api_key: str
+    ls_usuario: str
+    ls_senha: str
     kasane_url: str
     bottg_service_key: str
     default_region: str
@@ -301,9 +302,10 @@ def load_config() -> Config:
         ffhub_base_url=_get("FFHUB_BASE_URL", "https://ffhub-shop.shardweb.app"),
         ffhub_api_key=_get("FFHUB_API_KEY", ""),
         likesystem_base_url=_get(
-            "LIKESYSTEM_BASE_URL", "https://likesystem.squareweb.app"
+            "LS_BASE", _get("LIKESYSTEM_BASE_URL", "https://likesystem.squareweb.app")
         ),
-        likesystem_api_key=_get("LIKESYSTEM_API_KEY", ""),
+        ls_usuario=_get("LS_USUARIO", ""),
+        ls_senha=_get("LS_SENHA", ""),
         kasane_url=_get("KASANE_URL", "https://autolikesystem.com.br"),
         bottg_service_key=_get("BOTTG_SERVICE_KEY", ""),
         default_region=_get("DEFAULT_REGION", "BR"),

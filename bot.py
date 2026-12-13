@@ -684,7 +684,8 @@ async def main() -> None:
     )
     likesystem_api = LikeSystemApi(
         config.likesystem_base_url,
-        private_setting("LIKESYSTEM_API_KEY", config.likesystem_api_key),
+        private_setting("LS_USUARIO", config.ls_usuario),
+        private_setting("LS_SENHA", config.ls_senha),
     )
 
     kasane_produtos = KasaneProductsApi(
