@@ -1,0 +1,1126 @@
+"""Auto Like 2220 do Bottg: Reserva 220 (gate medido) + Scarpe 2.000.
+
+Desenho fechado (Yosh, 2026-12-15):
+- Assinatura reusa ``ffhub_autolike_subscriptions`` com
+  ``provider='reserva2220'`` (days_total/sends_done/status/user_id/game_id/
+  notify_*; ``next_send_at`` sempre na rodada das 13:01 BRT). A única tabela
+  nova é ``autolike2220_attempts`` com UNIQUE(subscription_id, data_brt):
+  uma tentativa por assinatura por dia, sem retry no mesmo dia.
+- Rodada diária às 13:01 BRT, serial, um ID por vez, com catch-up no mesmo
+  dia (boot às 15:00 roda a rodada de hoje; nunca remarcar para 04:10 —
+  04:10 é a janela dos outros Auto Likes, não desta).
+- Gate fail-closed medido: a segunda etapa (2.000) só sai se a primeira
+  etapa mediu >= 220 entrando (``entrou`` da kasane e/ou delta
+  antes->depois; vale o MENOR número confiável). Sem contador confiável
+  não libera. Gate < 220: segunda etapa não chama e o dia não desconta.
+- Dia só desconta com entrega confirmada: primeira >= 220 + segunda
+  parcial confirmada (> 0) desconta (precedente kasane: total 2.168).
+  Primeira sozinha (segunda falha provada com 0) NÃO desconta e alerta o
+  dono. Qualquer incerto NÃO desconta até resolver (status ``analise``).
+- Restart no meio: tentativa ``processando`` vira ``analise`` no boot
+  (``recuperar_processando``), nunca re-dispara.
+
+Quem desconta o dia: o orquestrador decide e grava ``dia_descontado=1`` na
+tentativa (livro-razão). Se ``aplicar_dia`` for injetado, ele é chamado uma
+única vez para aplicar sends_done+1/next_send_at na assinatura e pode
+devolver os dias restantes; sem ele, o coordenador aplica a partir de
+``resultado.dia_descontado``. ``aplicar_dia`` precisa ser idempotente por
+(subscription_id, data_brt).
+
+Texto para o cliente nunca nomeia provedor: "primeira etapa"/"segunda
+etapa" e só números reais medidos (linha sem número é omitida, nunca
+inventada).
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from typing import Any, Awaitable, Callable
+from zoneinfo import ZoneInfo
+
+logger = logging.getLogger(__name__)
+
+TZ_BRT = ZoneInfo("America/Sao_Paulo")
+PROVIDER = "reserva2220"
+RODADA_HORA = 13
+RODADA_MINUTO = 1
+META_PRIMEIRA_ETAPA = 220
+META_SEGUNDA_ETAPA = 2000
+
+# Status da tentativa / do resultado do dia.
+STATUS_PROCESSANDO = "processando"
+STATUS_ENTREGUE = "entregue"
+STATUS_PARCIAL = "parcial"
+STATUS_GATE_FALHOU = "gate_falhou"
+STATUS_FALHA = "falha"
+STATUS_ANALISE = "analise"
+STATUS_NAO_CONFIGURADO = "nao_configurado"
+STATUS_JA_EXECUTADO = "ja_executado"
+STATUS_SEM_DIAS = "sem_dias"
+
+# ── horário da rodada (funções puras) ─────────────────────────────────
+# A rodada do 2220 é 13:01 BRT com catch-up no mesmo dia. Isto é separado
+# da janela das 04:10 dos outros Auto Likes: boot depois das 13:01 executa
+# a rodada de hoje na hora (se ainda não executou), não espera amanhã e
+# nunca cai para 04:10.
+
+
+def _em_brt(now: datetime) -> datetime:
+    if now.tzinfo is None:
+        return now.replace(tzinfo=TZ_BRT)
+    return now.astimezone(TZ_BRT)
+
+
+def data_brt(now: datetime) -> date:
+    """Data do dia em Brasília para um instante qualquer."""
+    return _em_brt(now).date()
+
+
+def rodada_do_dia(dia: date) -> datetime:
+    """Instante da rodada (13:01 BRT) de um dia."""
+    return datetime.combine(dia, time(RODADA_HORA, RODADA_MINUTO), TZ_BRT)
+
+
+def proxima_rodada_2220(now: datetime) -> datetime:
+    """Próxima rodada futura: hoje 13:01 se ainda não passou, senão amanhã.
+
+    Atenção: depois das 13:01 isto devolve AMANHÃ. Quem agenda precisa
+    checar ``devida_hoje`` primeiro — se a rodada de hoje ainda não rodou,
+    ela é devida agora (catch-up), não amanhã.
+    """
+    agora = _em_brt(now)
+    hoje = rodada_do_dia(agora.date())
+    if agora < hoje:
+        return hoje
+    return rodada_do_dia(agora.date() + timedelta(days=1))
+
+
+def devida_hoje(
+    now: datetime,
+    *,
+    ultima_data_executada: date | str | None = None,
+    nao_antes_de: datetime | None = None,
+) -> bool:
+    """True se a rodada de hoje já venceu (13:01) e ainda não executou.
+
+    ``ultima_data_executada``: data_brt da última tentativa (ou None).
+    ``nao_antes_de``: elegibilidade da assinatura (ex.: compra feita depois
+    das 13:01 só entra na rodada de amanhã — o coordenador passa o
+    ``next_send_at`` inicial aqui ou filtra por ele antes).
+    """
+    agora = _em_brt(now)
+    if agora < rodada_do_dia(agora.date()):
+        return False
+    if ultima_data_executada is not None:
+        ultima = (
+            ultima_data_executada
+            if isinstance(ultima_data_executada, date)
+            else date.fromisoformat(str(ultima_data_executada))
+        )
+        if ultima >= agora.date():
+            return False
+    if nao_antes_de is not None and _em_brt(nao_antes_de) > agora:
+        return False
+    return True
+
+
+def chave_idempotencia_2220(subscription_id: int, dia: date | str) -> str:
+    """Chave determinística do dia: mesma assinatura+data, mesma chave."""
+    dia_str = dia.isoformat() if isinstance(dia, date) else str(dia)
+    return f"bottg2220:{int(subscription_id)}:{dia_str}"
+
+
+# ── disponibilidade (compra indisponível sem cobrar) ──────────────────
+
+
+@dataclass(frozen=True)
+class Disponibilidade:
+    disponivel: bool
+    motivo_cliente: str | None = None
+    motivo_dono: str | None = None
+
+
+def _configurado(valor: Any) -> bool:
+    if isinstance(valor, bool):
+        return valor
+    return bool(getattr(valor, "configured", False))
+
+
+def disponibilidade_2220(reserva: Any, scarpe: Any) -> Disponibilidade:
+    """As duas etapas precisam estar configuradas para vender o 2220.
+
+    Aceita bool ou objeto com ``.configured`` (ReservaKasaneApi /
+    LikeSystemScarpe). Sem uma das credenciais a compra fica indisponível
+    e nada é cobrado.
+    """
+    faltando = []
+    if not _configurado(reserva):
+        faltando.append("Reserva via kasane (KASANE_URL/BOTTG_SERVICE_KEY)")
+    if not _configurado(scarpe):
+        faltando.append("segunda etapa (LS_USUARIO/LS_SENHA)")
+    if not faltando:
+        return Disponibilidade(disponivel=True)
+    return Disponibilidade(
+        disponivel=False,
+        motivo_cliente="O Auto Like 2220 está indisponível no momento.",
+        motivo_dono="Auto Like 2220 sem configurar: " + "; ".join(faltando),
+    )
+
+
+# ── schema e CRUD das tentativas ──────────────────────────────────────
+# A conexão é a do Database (aiosqlite, row_factory=Row). O coordenador
+# chama ensure_schema(conn) no connect e recuperar_processando(conn) logo
+# depois, antes de qualquer rodada.
+
+SCHEMA_2220 = """
+CREATE TABLE IF NOT EXISTS autolike2220_attempts (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    subscription_id     INTEGER NOT NULL,
+    data_brt            TEXT NOT NULL,
+    game_id             TEXT NOT NULL,
+    user_id             INTEGER,
+    status              TEXT NOT NULL DEFAULT 'processando',
+    etapa               TEXT NOT NULL DEFAULT 'reserva',
+    chave_idempotencia  TEXT NOT NULL,
+    nick                TEXT,
+    reserva_antes       INTEGER,
+    reserva_depois      INTEGER,
+    reserva_entrou      INTEGER,
+    reserva_status      TEXT,
+    reserva_erro        TEXT,
+    scarpe_antes        INTEGER,
+    scarpe_depois       INTEGER,
+    scarpe_entrou       INTEGER,
+    scarpe_status       TEXT,
+    scarpe_erro         TEXT,
+    total_entrou        INTEGER,
+    dia_descontado      INTEGER NOT NULL DEFAULT 0,
+    motivo              TEXT,
+    criado_em           INTEGER NOT NULL,
+    atualizado_em       INTEGER NOT NULL,
+    concluido_em        INTEGER,
+    UNIQUE(subscription_id, data_brt)
+);
+CREATE INDEX IF NOT EXISTS idx_autolike2220_attempts_status
+ON autolike2220_attempts(status, data_brt);
+CREATE INDEX IF NOT EXISTS idx_autolike2220_attempts_sub
+ON autolike2220_attempts(subscription_id, data_brt);
+"""
+
+_COLUNAS_ATUALIZAVEIS = {
+    "status", "etapa", "nick",
+    "reserva_antes", "reserva_depois", "reserva_entrou",
+    "reserva_status", "reserva_erro",
+    "scarpe_antes", "scarpe_depois", "scarpe_entrou",
+    "scarpe_status", "scarpe_erro",
+    "total_entrou", "dia_descontado", "motivo", "concluido_em",
+}
+
+
+def _linha_para_dict(row: Any) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {chave: row[chave] for chave in row.keys()}
+
+
+async def ensure_schema(conn: Any) -> None:
+    """Cria autolike2220_attempts (idempotente). Chamar no connect."""
+    await conn.executescript(SCHEMA_2220)
+    await conn.commit()
+
+
+async def criar_tentativa(
+    conn: Any,
+    *,
+    subscription_id: int,
+    data_brt: date | str,
+    game_id: str,
+    user_id: int | None,
+    chave_idempotencia: str,
+    agora_ts: int,
+) -> dict[str, Any] | None:
+    """Reserva o dia (status processando). None = dia já tinha tentativa.
+
+    O UNIQUE(subscription_id, data_brt) é a trava: toque duplo, scheduler
+    duplicado e restart nunca criam uma segunda tentativa no mesmo dia.
+    """
+    dia = data_brt.isoformat() if isinstance(data_brt, date) else str(data_brt)
+    cursor = await conn.execute(
+        """
+        INSERT OR IGNORE INTO autolike2220_attempts
+            (subscription_id, data_brt, game_id, user_id, status, etapa,
+             chave_idempotencia, criado_em, atualizado_em)
+        VALUES (?, ?, ?, ?, 'processando', 'reserva', ?, ?, ?)
+        """,
+        (int(subscription_id), dia, str(game_id), user_id,
+         str(chave_idempotencia), int(agora_ts), int(agora_ts)),
+    )
+    await conn.commit()
+    if cursor.rowcount == 0:
+        return None
+    return await obter_tentativa(conn, subscription_id, dia)
+
+
+async def obter_tentativa(
+    conn: Any, subscription_id: int, data_brt: date | str
+) -> dict[str, Any] | None:
+    dia = data_brt.isoformat() if isinstance(data_brt, date) else str(data_brt)
+    async with conn.execute(
+        "SELECT * FROM autolike2220_attempts "
+        "WHERE subscription_id = ? AND data_brt = ?",
+        (int(subscription_id), dia),
+    ) as cursor:
+        return _linha_para_dict(await cursor.fetchone())
+
+
+async def atualizar_tentativa(
+    conn: Any, tentativa_id: int, *, agora_ts: int, **campos: Any
+) -> None:
+    """Atualiza colunas conhecidas da tentativa (whitelist)."""
+    itens = {k: v for k, v in campos.items() if k in _COLUNAS_ATUALIZAVEIS}
+    if not itens:
+        return
+    sets = ", ".join(f"{coluna} = ?" for coluna in itens)
+    await conn.execute(
+        f"UPDATE autolike2220_attempts SET {sets}, atualizado_em = ? "
+        "WHERE id = ?",
+        (*itens.values(), int(agora_ts), int(tentativa_id)),
+    )
+    await conn.commit()
+
+
+async def listar_tentativas(
+    conn: Any, subscription_id: int, *, limite: int = 90
+) -> list[dict[str, Any]]:
+    """Histórico da assinatura, dia mais recente primeiro."""
+    async with conn.execute(
+        "SELECT * FROM autolike2220_attempts WHERE subscription_id = ? "
+        "ORDER BY data_brt DESC LIMIT ?",
+        (int(subscription_id), max(1, int(limite))),
+    ) as cursor:
+        return [_linha_para_dict(row) for row in await cursor.fetchall()]
+
+
+async def recuperar_processando(
+    conn: Any, *, agora_ts: int
+) -> list[dict[str, Any]]:
+    """Boot: tentativa interrompida vira analise, nunca re-dispara.
+
+    Devolve as tentativas afetadas para o coordenador alertar o dono.
+    O dia não foi descontado nelas; resolver é manual (conferir o perfil e
+    decidir), porque a etapa interrompida pode ter entregue.
+    """
+    async with conn.execute(
+        "SELECT * FROM autolike2220_attempts WHERE status = 'processando'"
+    ) as cursor:
+        afetadas = [_linha_para_dict(row) for row in await cursor.fetchall()]
+    if afetadas:
+        await conn.execute(
+            """
+            UPDATE autolike2220_attempts
+            SET status = 'analise',
+                motivo = 'interrompido_restart',
+                atualizado_em = ?
+            WHERE status = 'processando'
+            """,
+            (int(agora_ts),),
+        )
+        await conn.commit()
+        logger.warning(
+            "Auto Like 2220: %s tentativa(s) interrompida(s) -> analise",
+            len(afetadas),
+        )
+    return afetadas
+
+
+# ── resultado estruturado do dia ──────────────────────────────────────
+
+
+@dataclass
+class Resultado2220:
+    status: str
+    subscription_id: int
+    data_brt: str
+    game_id: str
+    nick: str | None = None
+    antes: int | None = None
+    reserva_entrou: int | None = None
+    scarpe_entrou: int | None = None
+    total: int | None = None
+    depois: int | None = None
+    dias_restantes: int | None = None
+    dia_descontado: bool = False
+    motivo: str | None = None
+    tentativa_id: int | None = None
+    ja_existia: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "subscription_id": self.subscription_id,
+            "data_brt": self.data_brt,
+            "game_id": self.game_id,
+            "nick": self.nick,
+            "antes": self.antes,
+            "reserva_entrou": self.reserva_entrou,
+            "scarpe_entrou": self.scarpe_entrou,
+            "total": self.total,
+            "depois": self.depois,
+            "dias_restantes": self.dias_restantes,
+            "dia_descontado": self.dia_descontado,
+            "motivo": self.motivo,
+            "tentativa_id": self.tentativa_id,
+            "ja_existia": self.ja_existia,
+        }
+
+
+def _fmt(valor: int | None) -> str:
+    return f"{int(valor):,}".replace(",", ".")
+
+
+def _linhas_numeros(resultado: Resultado2220) -> list[str]:
+    linhas = []
+    if resultado.nick:
+        linhas.append(f"Nick: <b>{html.escape(str(resultado.nick))}</b>")
+    linhas.append(f"ID: <code>{html.escape(str(resultado.game_id))}</code>")
+    if resultado.antes is not None:
+        linhas.append(f"Likes antes: <b>{_fmt(resultado.antes)}</b>")
+    if resultado.reserva_entrou is not None:
+        linhas.append(
+            f"Primeira etapa: <b>+{_fmt(resultado.reserva_entrou)}</b>"
+        )
+    if resultado.scarpe_entrou is not None:
+        linhas.append(
+            f"Segunda etapa: <b>+{_fmt(resultado.scarpe_entrou)}</b>"
+        )
+    if resultado.total is not None:
+        linhas.append(f"Total de hoje: <b>+{_fmt(resultado.total)}</b>")
+    if resultado.depois is not None:
+        linhas.append(f"Likes depois: <b>{_fmt(resultado.depois)}</b>")
+    return linhas
+
+
+def texto_aviso_cliente(resultado: Resultado2220) -> str:
+    """Aviso do dia para o cliente: pt-BR, sem emoji, sem nome de provedor."""
+    numeros = _linhas_numeros(resultado)
+    dias = (
+        f"Dias restantes: <b>{resultado.dias_restantes}</b>"
+        if resultado.dias_restantes is not None
+        else None
+    )
+
+    def monta(titulo: str, *extras: str | None) -> str:
+        linhas = [f"<b>{titulo}</b>", "━━━━━━━━━━━━━━━━━━━━", *numeros]
+        linhas += [extra for extra in extras if extra]
+        if dias:
+            linhas.append(dias)
+        return "\n".join(linhas)
+
+    if resultado.status == STATUS_ENTREGUE:
+        return monta(
+            "AUTO LIKE 2220 — ENVIO DO DIA FEITO",
+            "Envio de hoje concluído. O próximo é amanhã às 13:01 "
+            "(horário de Brasília).",
+        )
+    if resultado.status == STATUS_PARCIAL:
+        return monta(
+            "AUTO LIKE 2220 — ENVIO DO DIA PARCIAL",
+            "A segunda etapa entregou menos que os 2.000 de hoje. "
+            "O dia foi descontado pela entrega confirmada acima.",
+        )
+    if resultado.status == STATUS_GATE_FALHOU:
+        return monta(
+            "AUTO LIKE 2220 — ENVIO DE HOJE NÃO COMPLETOU",
+            "A primeira etapa não fechou os 220 likes de hoje, então a "
+            "segunda etapa não foi enviada.",
+            "Seu dia <b>não foi descontado</b>. A próxima tentativa é "
+            "amanhã às 13:01 (horário de Brasília).",
+        )
+    if resultado.status == STATUS_ANALISE:
+        return monta(
+            "AUTO LIKE 2220 — ENVIO DE HOJE EM ANÁLISE",
+            "O envio de hoje não foi confirmado por completo e ficou em "
+            "análise para conferência.",
+            "Seu dia <b>não foi descontado</b> enquanto a análise não "
+            "termina. Você será avisado aqui.",
+        )
+    if resultado.status == STATUS_SEM_DIAS:
+        return monta(
+            "AUTO LIKE 2220 — PLANO CONCLUÍDO",
+            "Todos os dias do seu plano já foram entregues.",
+        )
+    # falha / nao_configurado / qualquer outro: genérico, sem detalhe interno.
+    if resultado.reserva_entrou:
+        detalhe = (
+            "A primeira etapa entrou, mas a segunda não foi entregue hoje. "
+            "Nossa equipe já foi avisada."
+        )
+    else:
+        detalhe = "Não foi possível fazer o envio de hoje."
+    return monta(
+        "AUTO LIKE 2220 — ENVIO DE HOJE NÃO FEITO",
+        detalhe,
+        "Seu dia <b>não foi descontado</b>. A próxima tentativa é amanhã "
+        "às 13:01 (horário de Brasília).",
+    )
+
+
+def texto_aviso_dono(resultado: Resultado2220) -> str:
+    """Aviso interno (pode nomear as etapas e o motivo técnico)."""
+    linhas = [
+        "<b>Auto Like 2220 precisa de atenção</b>",
+        f"Status: <code>{html.escape(resultado.status)}</code>",
+        f"Assinatura: <code>{resultado.subscription_id}</code> "
+        f"· dia <code>{html.escape(resultado.data_brt)}</code>",
+        f"ID: <code>{html.escape(str(resultado.game_id))}</code>",
+    ]
+    if resultado.nick:
+        linhas.append(f"Nick: <b>{html.escape(str(resultado.nick))}</b>")
+    if resultado.antes is not None:
+        linhas.append(f"Antes: <b>{_fmt(resultado.antes)}</b>")
+    if resultado.reserva_entrou is not None:
+        linhas.append(f"Reserva: <b>+{_fmt(resultado.reserva_entrou)}</b>")
+    if resultado.scarpe_entrou is not None:
+        linhas.append(f"Scarpe: <b>+{_fmt(resultado.scarpe_entrou)}</b>")
+    if resultado.total is not None:
+        linhas.append(f"Total: <b>+{_fmt(resultado.total)}</b>")
+    if resultado.depois is not None:
+        linhas.append(f"Depois: <b>{_fmt(resultado.depois)}</b>")
+    linhas.append(
+        "Dia descontado: <b>sim</b>" if resultado.dia_descontado
+        else "Dia descontado: <b>não</b>"
+    )
+    if resultado.motivo:
+        linhas.append(
+            f"Motivo: <code>{html.escape(str(resultado.motivo))[:500]}</code>"
+        )
+    return "\n".join(linhas)
+
+
+# ── orquestrador ──────────────────────────────────────────────────────
+# Dependências injetadas (testável com mock, sem rede):
+#   reserva_fn(game_id, chave_idempotencia) -> ReservaResult | dict
+#   scarpe_fn(game_id, quantidade)          -> LikeSystemResult | dict
+#   perfil_fn(game_id)                      -> dict|None (nick/likes) [opcional]
+#   notify_client(assinatura, texto, resultado)
+#   notify_owner(texto, resultado)
+#   aplicar_dia(assinatura, resultado) -> dias_restantes|None [opcional]
+#   clock() -> datetime
+
+ReservaFn = Callable[[str, str], Awaitable[Any]]
+ScarpeFn = Callable[[str, int], Awaitable[Any]]
+PerfilFn = Callable[[str], Awaitable[Any]]
+NotifyClient = Callable[[dict, str, Resultado2220], Awaitable[None]]
+NotifyOwner = Callable[[str, Resultado2220], Awaitable[None]]
+AplicarDia = Callable[[dict, Resultado2220], Awaitable["int | None"]]
+
+
+def _campo(obj: Any, nome: str, padrao: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(nome, padrao)
+    return getattr(obj, nome, padrao)
+
+
+def _inteiro(valor: Any) -> int | None:
+    if valor is None or isinstance(valor, bool):
+        return None
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class _Etapa:
+    ok: bool = False
+    incerto: bool = False
+    nao_configurado: bool = False
+    antes: int | None = None
+    depois: int | None = None
+    entrou: int | None = None
+    nick: str | None = None
+    erro: str | None = None
+
+
+def _normaliza_reserva(bruto: Any) -> _Etapa:
+    return _Etapa(
+        ok=bool(_campo(bruto, "ok", False)),
+        incerto=bool(_campo(bruto, "incerto", False)),
+        nao_configurado=bool(_campo(bruto, "nao_configurado", False)),
+        antes=_inteiro(_campo(bruto, "antes")),
+        depois=_inteiro(_campo(bruto, "depois")),
+        entrou=_inteiro(_campo(bruto, "entrou")),
+        nick=_campo(bruto, "nick") or None,
+        erro=_campo(bruto, "erro") or None,
+    )
+
+
+def _normaliza_scarpe(bruto: Any) -> _Etapa:
+    data = _campo(bruto, "data") or {}
+    if not isinstance(data, dict):
+        data = {}
+    entrou = _inteiro(
+        _campo(bruto, "entrou", data.get("likes_sent"))
+    )
+    return _Etapa(
+        ok=bool(_campo(bruto, "ok", False)),
+        incerto=bool(_campo(bruto, "incerto", False)),
+        nao_configurado=bool(_campo(bruto, "nao_configurado", False)),
+        antes=_inteiro(data.get("likes_before")),
+        depois=_inteiro(data.get("likes_after")),
+        entrou=entrou,
+        nick=data.get("player_nickname") or _campo(bruto, "nick") or None,
+        erro=_campo(bruto, "error") or _campo(bruto, "erro") or None,
+    )
+
+
+def _medido_gate(reserva: _Etapa) -> int | None:
+    """Likes medidos da primeira etapa, ou None sem contador confiável.
+
+    Vale o menor entre ``entrou`` informado e o delta antes->depois:
+    divergência entre os dois nunca libera a segunda etapa.
+    """
+    candidatos = []
+    if reserva.entrou is not None:
+        candidatos.append(max(0, reserva.entrou))
+    if reserva.antes is not None and reserva.depois is not None:
+        candidatos.append(max(0, reserva.depois - reserva.antes))
+    if not candidatos:
+        return None
+    return min(candidatos)
+
+
+class Orquestrador2220:
+    """Executa o dia de uma assinatura 2220, serial, com gate medido."""
+
+    def __init__(
+        self,
+        conn: Any,
+        *,
+        reserva_fn: ReservaFn,
+        scarpe_fn: ScarpeFn,
+        notify_client: NotifyClient | None = None,
+        notify_owner: NotifyOwner | None = None,
+        aplicar_dia: AplicarDia | None = None,
+        perfil_fn: PerfilFn | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._conn = conn
+        self._reserva_fn = reserva_fn
+        self._scarpe_fn = scarpe_fn
+        self._notify_client = notify_client
+        self._notify_owner = notify_owner
+        self._aplicar_dia = aplicar_dia
+        self._perfil_fn = perfil_fn
+        self._clock = clock or (lambda: datetime.now(TZ_BRT))
+        # Rodada serial: um ID por vez, mesmo se o coordenador disparar
+        # várias assinaturas com gather.
+        self._fila = asyncio.Lock()
+
+    # ── entrada pública ───────────────────────────────────────────────
+    async def executar_dia(
+        self,
+        assinatura: dict[str, Any],
+        data_brt: date | str | None = None,
+    ) -> Resultado2220:
+        """Executa (ou devolve o já executado) o dia da assinatura.
+
+        ``assinatura`` é a linha de ffhub_autolike_subscriptions com
+        provider='reserva2220'. Segunda chamada no mesmo dia devolve o
+        resultado gravado sem chamar nenhuma etapa e sem avisar de novo.
+        """
+        async with self._fila:
+            return await self._executar_dia(assinatura, data_brt)
+
+    async def executar_rodada(
+        self,
+        assinaturas: list[dict[str, Any]],
+        data_brt: date | str | None = None,
+    ) -> list[Resultado2220]:
+        """Rodada serial: uma assinatura por vez, erro de uma não para as outras."""
+        resultados = []
+        for assinatura in assinaturas:
+            try:
+                resultados.append(
+                    await self.executar_dia(assinatura, data_brt)
+                )
+            except Exception:  # noqa: BLE001 - rodada segue para o próximo ID
+                logger.exception(
+                    "Auto Like 2220: erro inesperado na assinatura %s",
+                    assinatura.get("id"),
+                )
+        return resultados
+
+    # ── núcleo ────────────────────────────────────────────────────────
+    async def _executar_dia(
+        self, assinatura: dict[str, Any], data_brt: date | str | None
+    ) -> Resultado2220:
+        agora = _em_brt(self._clock())
+        dia = (
+            data_brt
+            if isinstance(data_brt, date)
+            else date.fromisoformat(str(data_brt))
+            if data_brt
+            else agora.date()
+        )
+        dia_str = dia.isoformat()
+        sub_id = int(assinatura["id"])
+        game_id = str(assinatura["game_id"])
+        days_total = int(assinatura.get("days_total") or 0)
+        sends_done = int(assinatura.get("sends_done") or 0)
+        dias_restantes = max(0, days_total - sends_done)
+
+        existente = await obter_tentativa(self._conn, sub_id, dia_str)
+        if existente is not None:
+            return self._resultado_da_tentativa(
+                existente, dias_restantes=dias_restantes
+            )
+
+        if days_total <= 0 or sends_done >= days_total:
+            resultado = Resultado2220(
+                status=STATUS_SEM_DIAS,
+                subscription_id=sub_id,
+                data_brt=dia_str,
+                game_id=game_id,
+                dias_restantes=0,
+                motivo="sem_dias_restantes",
+            )
+            await self._avisa_cliente(assinatura, resultado)
+            return resultado
+
+        chave = chave_idempotencia_2220(sub_id, dia)
+        tentativa = await criar_tentativa(
+            self._conn,
+            subscription_id=sub_id,
+            data_brt=dia_str,
+            game_id=game_id,
+            user_id=_inteiro(assinatura.get("user_id")),
+            chave_idempotencia=chave,
+            agora_ts=int(agora.timestamp()),
+        )
+        if tentativa is None:  # corrida: outro processo reservou o dia
+            existente = await obter_tentativa(self._conn, sub_id, dia_str)
+            if existente is not None:
+                return self._resultado_da_tentativa(
+                    existente, dias_restantes=dias_restantes
+                )
+            raise RuntimeError("tentativa 2220 sumiu após conflito de UNIQUE")
+        tentativa_id = int(tentativa["id"])
+
+        resultado = Resultado2220(
+            status=STATUS_PROCESSANDO,
+            subscription_id=sub_id,
+            data_brt=dia_str,
+            game_id=game_id,
+            dias_restantes=dias_restantes,
+            tentativa_id=tentativa_id,
+        )
+
+        perfil_antes = await self._perfil(game_id)
+        if perfil_antes:
+            resultado.antes = _inteiro(perfil_antes.get("likes"))
+            resultado.nick = perfil_antes.get("nick") or None
+
+        # ── primeira etapa: Reserva 220 ───────────────────────────────
+        try:
+            bruto = await self._reserva_fn(game_id, chave)
+            reserva = _normaliza_reserva(bruto)
+        except Exception as exc:  # noqa: BLE001 - exceção = incerto
+            logger.exception("Auto Like 2220: reserva_fn levantou exceção")
+            reserva = _Etapa(
+                incerto=True, erro=f"exceção na reserva: {type(exc).__name__}"
+            )
+
+        medido = _medido_gate(reserva)
+        if reserva.antes is not None:
+            resultado.antes = reserva.antes
+        resultado.nick = reserva.nick or resultado.nick
+        resultado.reserva_entrou = medido
+        if reserva.depois is not None:
+            resultado.depois = reserva.depois
+        elif resultado.antes is not None and medido is not None:
+            resultado.depois = resultado.antes + medido
+        resultado.total = medido
+        await atualizar_tentativa(
+            self._conn,
+            tentativa_id,
+            agora_ts=int(_em_brt(self._clock()).timestamp()),
+            nick=resultado.nick,
+            reserva_antes=reserva.antes,
+            reserva_depois=reserva.depois,
+            reserva_entrou=medido,
+            reserva_status=(
+                "nao_configurado" if reserva.nao_configurado
+                else "incerto" if reserva.incerto
+                else "ok" if reserva.ok
+                else "falha"
+            ),
+            reserva_erro=reserva.erro,
+        )
+
+        if reserva.nao_configurado:
+            resultado.status = STATUS_NAO_CONFIGURADO
+            resultado.motivo = reserva.erro or "reserva_nao_configurada"
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+        if reserva.incerto:
+            resultado.status = STATUS_ANALISE
+            resultado.motivo = reserva.erro or "reserva_incerta"
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+        if medido is None:
+            # Sem contador confiável não libera, mesmo com ok=true.
+            resultado.status = STATUS_GATE_FALHOU
+            resultado.motivo = "sem_contador_confiavel"
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+        if not reserva.ok and medido == 0:
+            resultado.status = STATUS_FALHA
+            resultado.motivo = reserva.erro or "reserva_falhou"
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+        if medido < META_PRIMEIRA_ETAPA:
+            resultado.status = STATUS_GATE_FALHOU
+            resultado.motivo = (
+                f"gate_{medido}_menor_que_{META_PRIMEIRA_ETAPA}"
+            )
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+
+        # ── gate aberto: segunda etapa, só agora e em série ──────────
+        scarpe_antes = resultado.depois
+        await atualizar_tentativa(
+            self._conn,
+            tentativa_id,
+            agora_ts=int(_em_brt(self._clock()).timestamp()),
+            etapa="scarpe",
+            scarpe_antes=scarpe_antes,
+        )
+        try:
+            bruto = await self._scarpe_fn(game_id, META_SEGUNDA_ETAPA)
+            scarpe = _normaliza_scarpe(bruto)
+        except Exception as exc:  # noqa: BLE001 - exceção = incerto
+            logger.exception("Auto Like 2220: scarpe_fn levantou exceção")
+            scarpe = _Etapa(
+                incerto=True, erro=f"exceção na segunda etapa: {type(exc).__name__}"
+            )
+
+        resultado.nick = scarpe.nick or resultado.nick
+        if scarpe.entrou is not None:
+            resultado.scarpe_entrou = max(0, scarpe.entrou)
+            resultado.total = medido + resultado.scarpe_entrou
+        if scarpe.depois is not None:
+            resultado.depois = scarpe.depois
+        elif scarpe_antes is not None and resultado.scarpe_entrou is not None:
+            resultado.depois = scarpe_antes + resultado.scarpe_entrou
+        await atualizar_tentativa(
+            self._conn,
+            tentativa_id,
+            agora_ts=int(_em_brt(self._clock()).timestamp()),
+            nick=resultado.nick,
+            scarpe_depois=scarpe.depois,
+            scarpe_entrou=resultado.scarpe_entrou,
+            scarpe_status=(
+                "nao_configurado" if scarpe.nao_configurado
+                else "incerto" if scarpe.incerto
+                else "ok" if scarpe.ok
+                else "falha"
+            ),
+            scarpe_erro=scarpe.erro,
+        )
+
+        if scarpe.nao_configurado:
+            resultado.status = STATUS_NAO_CONFIGURADO
+            resultado.motivo = scarpe.erro or "segunda_etapa_nao_configurada"
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+        if scarpe.incerto or (scarpe.ok and scarpe.entrou is None):
+            # Incerto (ou sucesso sem número confirmado): não desconta
+            # até resolver, mesmo com parcial já confirmado.
+            resultado.status = STATUS_ANALISE
+            resultado.motivo = scarpe.erro or "segunda_etapa_incerta"
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+        if not resultado.scarpe_entrou:
+            # Falha provada com 0 na segunda etapa: primeira sozinha não
+            # desconta o dia.
+            resultado.status = STATUS_FALHA
+            resultado.motivo = scarpe.erro or "segunda_etapa_zero"
+            return await self._fecha(assinatura, resultado, avisar_dono=True)
+
+        resultado.dia_descontado = True
+        if resultado.scarpe_entrou >= META_SEGUNDA_ETAPA:
+            resultado.status = STATUS_ENTREGUE
+        else:
+            resultado.status = STATUS_PARCIAL
+            resultado.motivo = (
+                f"parcial_{resultado.scarpe_entrou}_de_{META_SEGUNDA_ETAPA}"
+            )
+        return await self._fecha(
+            assinatura,
+            resultado,
+            avisar_dono=resultado.status == STATUS_PARCIAL,
+        )
+
+    async def _fecha(
+        self,
+        assinatura: dict[str, Any],
+        resultado: Resultado2220,
+        *,
+        avisar_dono: bool,
+    ) -> Resultado2220:
+        """Grava o fechamento, aplica o desconto e avisa cliente/dono."""
+        agora_ts = int(_em_brt(self._clock()).timestamp())
+        if resultado.dia_descontado:
+            # Livro-razão primeiro: a tentativa registra o desconto antes
+            # de mexer na assinatura.
+            resultado.dias_restantes = max(
+                0, (resultado.dias_restantes or 0) - 1
+            )
+        if resultado.tentativa_id is not None:
+            await atualizar_tentativa(
+                self._conn,
+                resultado.tentativa_id,
+                agora_ts=agora_ts,
+                status=resultado.status,
+                etapa="concluida",
+                nick=resultado.nick,
+                total_entrou=resultado.total,
+                dia_descontado=1 if resultado.dia_descontado else 0,
+                motivo=resultado.motivo,
+                concluido_em=agora_ts,
+            )
+        if resultado.dia_descontado and self._aplicar_dia is not None:
+            try:
+                restantes = await self._aplicar_dia(assinatura, resultado)
+                if restantes is not None:
+                    resultado.dias_restantes = int(restantes)
+            except Exception:  # noqa: BLE001 - desconto já está no razão
+                logger.exception(
+                    "Auto Like 2220: aplicar_dia falhou sub=%s data=%s; "
+                    "coordenador reconcilia por autolike2220_attempts",
+                    resultado.subscription_id,
+                    resultado.data_brt,
+                )
+                avisar_dono = True
+                resultado.motivo = (
+                    (resultado.motivo + "; " if resultado.motivo else "")
+                    + "aplicar_dia_falhou"
+                )
+        logger.info(
+            "Auto Like 2220 | sub=%s data=%s status=%s reserva=%s "
+            "scarpe=%s total=%s dia_descontado=%s",
+            resultado.subscription_id, resultado.data_brt, resultado.status,
+            resultado.reserva_entrou, resultado.scarpe_entrou,
+            resultado.total, resultado.dia_descontado,
+        )
+        await self._avisa_cliente(assinatura, resultado)
+        if avisar_dono:
+            await self._avisa_dono(resultado)
+        return resultado
+
+    def _resultado_da_tentativa(
+        self, tentativa: dict[str, Any], *, dias_restantes: int
+    ) -> Resultado2220:
+        status = str(tentativa.get("status") or STATUS_ANALISE)
+        if status == STATUS_PROCESSANDO:
+            # Em andamento neste processo ou interrompido: nunca re-dispara.
+            status = STATUS_ANALISE
+        return Resultado2220(
+            status=status,
+            subscription_id=int(tentativa["subscription_id"]),
+            data_brt=str(tentativa["data_brt"]),
+            game_id=str(tentativa["game_id"]),
+            nick=tentativa.get("nick"),
+            antes=tentativa.get("reserva_antes"),
+            reserva_entrou=tentativa.get("reserva_entrou"),
+            scarpe_entrou=tentativa.get("scarpe_entrou"),
+            total=tentativa.get("total_entrou"),
+            depois=(
+                tentativa.get("scarpe_depois")
+                if tentativa.get("scarpe_depois") is not None
+                else tentativa.get("reserva_depois")
+            ),
+            dias_restantes=dias_restantes,
+            dia_descontado=bool(tentativa.get("dia_descontado")),
+            motivo=tentativa.get("motivo") or STATUS_JA_EXECUTADO,
+            tentativa_id=int(tentativa["id"]),
+            ja_existia=True,
+        )
+
+    async def _perfil(self, game_id: str) -> dict[str, Any] | None:
+        if self._perfil_fn is None:
+            return None
+        try:
+            bruto = await self._perfil_fn(game_id)
+        except Exception:  # noqa: BLE001 - perfil é só medição extra
+            logger.exception("Auto Like 2220: perfil_fn falhou")
+            return None
+        if not isinstance(bruto, dict):
+            return None
+        return {
+            "nick": bruto.get("nick") or bruto.get("nickname"),
+            "likes": _inteiro(
+                bruto.get("likes", bruto.get("liked"))
+            ),
+        }
+
+    async def _avisa_cliente(
+        self, assinatura: dict[str, Any], resultado: Resultado2220
+    ) -> None:
+        if self._notify_client is None:
+            return
+        try:
+            await self._notify_client(
+                assinatura, texto_aviso_cliente(resultado), resultado
+            )
+        except Exception:  # noqa: BLE001 - aviso nunca muda o resultado
+            logger.exception(
+                "Auto Like 2220: falha ao avisar cliente sub=%s",
+                resultado.subscription_id,
+            )
+
+    async def _avisa_dono(self, resultado: Resultado2220) -> None:
+        if self._notify_owner is None:
+            return
+        try:
+            await self._notify_owner(texto_aviso_dono(resultado), resultado)
+        except Exception:  # noqa: BLE001
+            logger.exception("Auto Like 2220: falha ao avisar o dono")
+
+
+# ── estatísticas / histórico ──────────────────────────────────────────
+
+_ROTULO_STATUS = {
+    STATUS_ENTREGUE: "entregue",
+    STATUS_PARCIAL: "parcial",
+    STATUS_GATE_FALHOU: "não completou",
+    STATUS_FALHA: "não entregue",
+    STATUS_ANALISE: "em análise",
+    STATUS_NAO_CONFIGURADO: "indisponível",
+    STATUS_PROCESSANDO: "processando",
+}
+
+
+def montar_resumo(
+    assinatura: dict[str, Any],
+    tentativas: list[dict[str, Any]],
+    *,
+    agora: datetime | None = None,
+) -> dict[str, Any]:
+    """Resumo puro da assinatura a partir das tentativas (Meus envios)."""
+    agora_brt = _em_brt(agora or datetime.now(TZ_BRT))
+    days_total = int(assinatura.get("days_total") or 0)
+    sends_done = int(assinatura.get("sends_done") or 0)
+    dias_restantes = max(0, days_total - sends_done)
+    ordenadas = sorted(
+        tentativas, key=lambda t: str(t.get("data_brt") or ""), reverse=True
+    )
+    historico = [
+        {
+            "data_brt": str(t.get("data_brt")),
+            "status": str(t.get("status")),
+            "nick": t.get("nick"),
+            "antes": t.get("reserva_antes"),
+            "reserva_entrou": t.get("reserva_entrou"),
+            "scarpe_entrou": t.get("scarpe_entrou"),
+            "total": t.get("total_entrou"),
+            "depois": (
+                t.get("scarpe_depois")
+                if t.get("scarpe_depois") is not None
+                else t.get("reserva_depois")
+            ),
+            "dia_descontado": bool(t.get("dia_descontado")),
+        }
+        for t in ordenadas
+    ]
+    proximo: datetime | None = None
+    if dias_restantes > 0 and str(assinatura.get("status") or "active") == "active":
+        next_send_at = _inteiro(assinatura.get("next_send_at"))
+        if next_send_at:
+            proximo = datetime.fromtimestamp(next_send_at, TZ_BRT)
+        elif historico and historico[0]["data_brt"] >= agora_brt.date().isoformat():
+            proximo = rodada_do_dia(agora_brt.date() + timedelta(days=1))
+        else:
+            # Antes das 13:01: hoje. Depois: catch-up de hoje ainda devido.
+            proximo = rodada_do_dia(agora_brt.date())
+    return {
+        "subscription_id": int(assinatura["id"]),
+        "game_id": str(assinatura["game_id"]),
+        "nick": next((h["nick"] for h in historico if h["nick"]), None),
+        "dias_total": days_total,
+        "dias_feitos": sends_done,
+        "dias_restantes": dias_restantes,
+        "status_assinatura": str(assinatura.get("status") or "active"),
+        "proximo_envio": proximo,
+        "total_likes_confirmados": sum(
+            int(h["total"] or 0) for h in historico
+        ),
+        "historico": historico,
+    }
+
+
+async def resumo_assinatura(
+    conn: Any,
+    assinatura: dict[str, Any],
+    *,
+    agora: datetime | None = None,
+) -> dict[str, Any]:
+    tentativas = await listar_tentativas(conn, int(assinatura["id"]))
+    return montar_resumo(assinatura, tentativas, agora=agora)
+
+
+def texto_resumo(
+    resumo: dict[str, Any], *, pagina: int = 0, por_pagina: int = 7
+) -> str:
+    """Texto puro paginável do resumo (sem nome de provedor)."""
+    historico = resumo.get("historico") or []
+    por_pagina = max(1, int(por_pagina))
+    total_paginas = max(1, (len(historico) + por_pagina - 1) // por_pagina)
+    pagina = min(max(0, int(pagina)), total_paginas - 1)
+    linhas = ["<b>AUTO LIKE 2220 — MEUS ENVIOS</b>", "━━━━━━━━━━━━━━━━━━━━"]
+    if resumo.get("nick"):
+        linhas.append(f"Nick: <b>{html.escape(str(resumo['nick']))}</b>")
+    linhas.append(f"ID: <code>{html.escape(str(resumo['game_id']))}</code>")
+    linhas.append(
+        f"Dias entregues: <b>{resumo['dias_feitos']} de "
+        f"{resumo['dias_total']}</b>"
+    )
+    linhas.append(f"Dias restantes: <b>{resumo['dias_restantes']}</b>")
+    proximo = resumo.get("proximo_envio")
+    if proximo is not None:
+        linhas.append(
+            "Próximo envio: <b>"
+            + _em_brt(proximo).strftime("%d/%m/%Y às %H:%M")
+            + " (horário de Brasília)</b>"
+        )
+    else:
+        linhas.append("Próximo envio: <b>plano concluído</b>")
+    if resumo.get("total_likes_confirmados"):
+        linhas.append(
+            "Likes confirmados no plano: <b>+"
+            + _fmt(int(resumo["total_likes_confirmados"]))
+            + "</b>"
+        )
+    linhas.append("")
+    linhas.append("<b>Histórico</b>")
+    if not historico:
+        linhas.append("Nenhum envio ainda. O primeiro é às 13:01 "
+                      "(horário de Brasília).")
+    for item in historico[pagina * por_pagina:(pagina + 1) * por_pagina]:
+        dia = date.fromisoformat(item["data_brt"]).strftime("%d/%m/%Y")
+        rotulo = _ROTULO_STATUS.get(item["status"], item["status"])
+        partes = [f"{dia} — {rotulo}"]
+        if item.get("total") is not None:
+            partes.append(f"+{_fmt(int(item['total']))} likes")
+        if item.get("antes") is not None and item.get("depois") is not None:
+            partes.append(
+                f"antes {_fmt(int(item['antes']))}, "
+                f"depois {_fmt(int(item['depois']))}"
+            )
+        if not item.get("dia_descontado") and item["status"] not in (
+            STATUS_ENTREGUE, STATUS_PARCIAL
+        ):
+            partes.append("dia não descontado")
+        linhas.append(" · ".join(partes))
+    if total_paginas > 1:
+        linhas.append("")
+        linhas.append(f"Página {pagina + 1} de {total_paginas}")
+    return "\n".join(linhas)

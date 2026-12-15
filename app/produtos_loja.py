@@ -384,17 +384,32 @@ async def sweep_interrupted_orders(db: Database, bot, config) -> int:
  """
     count = 0
     for order in await db.orders_with_status("sending", limit=100):
-        if order.get("product_code") != PRODUCT_CODE:
+        # Loja (token perdido), 2000 Likes e Passe: envio externo pode ter
+        # acontecido antes do restart. Nunca reenviar nem devolver no
+        # escuro: análise do dono com aviso ao cliente.
+        if order.get("product_code") not in {PRODUCT_CODE, "likes2k", "passe"}:
             continue
-        meta = order_meta(order)
+        meta = order_meta(order) if order.get("product_code") == PRODUCT_CODE else {}
         await db.update_order_status(
             int(order["id"]), "review", "interrompido por restart"
         )
         count += 1
+        try:
+            await bot.send_message(
+                int(order["user_id"]),
+                "<b>Seu pedido está em análise</b>\n\n"
+                f"Pedido: <code>#{order['id']}</code>\n"
+                "O envio foi interrompido por uma reinicialização e está "
+                "sendo conferido manualmente. Você não será cobrado duas "
+                "vezes; se nada tiver sido entregue, o valor volta pro seu "
+                "saldo.",
+            )
+        except Exception:  # noqa: BLE001
+            pass
         await _alert_owners(
             bot,
             config,
-            "<b>Produto da loja interrompido por restart</b>\n"
+            "<b>Pedido interrompido por restart (análise)</b>\n"
             f"Pedido: <code>#{order['id']}</code>\n"
             f"Cliente: <code>{order['user_id']}</code>\n"
             f"Produto: {html.escape(str(meta.get('nome') or ''))}\n"

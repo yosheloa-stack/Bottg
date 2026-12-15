@@ -81,7 +81,7 @@ para conferir, use status_vip (ou o campo "vip" de detalhes_pedido), nunca as as
 VIP2 não é vendido na loja; é liberado só pela equipe e dá acesso ao /like2.
 Pagamento é por PIX (Mercado Pago) ou saldo. Depois que o PIX é aprovado, a entrega é automática.
 Nos Auto Likes, depois do pagamento o cliente precisa enviar o ID do Free Fire no privado do bot.
-Os envios dos Auto Likes (220 e 500) acontecem 1 vez por dia em horário fixo: 04:10 da manhã (horário de Brasília).
+Os envios dos Auto Likes 220 e 500 acontecem 1 vez por dia às 04:10 da manhã (horário de Brasília). O Auto Like 2220 (2.220 likes/dia) envia às 13:01. O cliente acompanha cada envio em Meus envios, com nick, antes, enviados e depois.
 O primeiro envio é na próxima janela das 04:10 depois da ativação; se um envio falhar, o bot tenta de novo na janela seguinte das 04:10.
 Para o horário do próximo envio de uma assinatura específica, consulte o campo proximo_envio das ferramentas.
 

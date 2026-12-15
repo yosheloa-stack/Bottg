@@ -108,6 +108,7 @@ def load_config() -> Config:
     price_passe = Decimal(_get("PRICE_PASSE", "4.00"))
     price_autolike220_day = Decimal(_get("PRICE_AUTOLIKE220_DAY", "0.60"))
     price_autolike500_day = Decimal(_get("PRICE_AUTOLIKE500_DAY", "0.00"))
+    price_autolike2220_day = Decimal(_get("PRICE_AUTOLIKE2220_DAY", "14.00"))
     price_reseller_access = Decimal(_get("PRICE_RESELLER_ACCESS", "0.00"))
     price_bot_rental = Decimal(_get("PRICE_BOT_RENTAL_30D", "0.00"))
     price_vip = Decimal(_get("PRICE_VIP_30D", "0.00"))
@@ -117,9 +118,9 @@ def load_config() -> Config:
     price_like2_15d = Decimal(_get("PRICE_LIKE2_15D", "0.00"))
     price_like2_30d = Decimal(_get("PRICE_LIKE2_30D", "0.00"))
 
-    # /like usa 200 fixos. Não lê LIKES_QUANTITY do ambiente para evitar
-    # uma variável antiga da Square (ex.: 100) sobrescrever o envio atual.
-    likes_quantity = 200
+    # /like promete e envia 220. Não lê LIKES_QUANTITY do ambiente para evitar
+    # uma variável antiga da Square (ex.: 100/200) sobrescrever o envio atual.
+    likes_quantity = 220
 
     products = {
         "passe": Product(
@@ -151,6 +152,17 @@ def load_config() -> Config:
             ),
             price=price_autolike500_day,
             delivery="ffhub_autolike",
+        ),
+        "autolike2220": Product(
+            code="autolike2220",
+            title="Auto Like 2220",
+            description=(
+                "Receba <b>2.220 likes por dia</b>, com envio diário às "
+                "<b>13:01</b> (horário de Brasília). Você escolhe de 1 a 90 dias "
+                "e acompanha cada envio em Meus envios."
+            ),
+            price=price_autolike2220_day,
+            delivery="autolike2220",
         ),
         "likes2k": Product(
             code="likes2k",
@@ -318,7 +330,10 @@ def load_config() -> Config:
         efi_cert_pem_base64=_get("EFI_CERT_PEM_BASE64", ""),
         efi_sandbox=_get("EFI_SANDBOX", "false").lower() in {"1", "true", "yes", "on"},
         efi_webhook_token=_get("EFI_WEBHOOK_TOKEN", ""),
-        webhook_public_url=_get("WEBHOOK_PUBLIC_URL", "https://yosh7.squareweb.app"),
+        # Sem default: anunciar uma URL de webhook errada ao Mercado Pago é
+        # pior que não anunciar. Sem a env, o bot avisa no boot e o Pix
+        # continua pelo polling/"Já paguei".
+        webhook_public_url=_get("WEBHOOK_PUBLIC_URL", ""),
         webhook_host=_get("WEBHOOK_HOST", "0.0.0.0"),
         # Square Cloud injeta a porta via PORT em deploys de site; usamos como fallback
         webhook_port=int(_get("WEBHOOK_PORT", _get("PORT", "8080"))),

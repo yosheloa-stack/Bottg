@@ -42,6 +42,8 @@ from app.services.likesystem import LikeSystemApi
 from app.handlers.paid_autolike import Like2kFailure, deliver_likesystem_2k
 from app.services.hublike import HublikeApi
 from app.services.kasane_products import KasaneProductsApi
+from app.services.autolike2220 import Orquestrador2220
+from app.services.reserva_kasane import ReservaKasaneApi
 from app.produtos_loja import sweep_interrupted_orders
 from app.services.passe import PasseApi
 from app.services.support_ai import SquareCloudAI
@@ -75,9 +77,21 @@ async def watch_pending_payments(
 ) -> None:
     """Confirma PIX pendentes automaticamente e entrega pedidos pagos."""
     next_check: dict[int, float] = {}
+    offset = 0
     while True:
         try:
-            orders = await db.pending_orders(limit=100)
+            # Rodízio: com >100 pendentes, os de trás também são consultados.
+            orders = await db.pending_orders(limit=100, offset=offset)
+            offset = offset + 100 if len(orders) == 100 else 0
+            # Pendente sem payment_id (Pix nunca gerado) expira em 24h.
+            try:
+                for stale in await db.orders_with_status("pending", limit=200):
+                    if stale.get("payment_id"):
+                        continue
+                    if time.time() - int(stale.get("created_at") or 0) > PENDING_MAX_AGE:
+                        await db.update_order_status(int(stale["id"]), "expired")
+            except Exception:  # noqa: BLE001
+                logger.exception("Falha ao expirar pendentes sem payment_id")
             now = time.time()
             pending_ids = {int(o["id"]) for o in orders}
             for order_id in list(next_check):
@@ -179,6 +193,35 @@ async def notify_autolike_no_delivery(
             )
 
 
+async def notify_autolike_failure(
+    bot: Bot, sub: dict, *, label: str, incerto: bool = False
+) -> None:
+    """Falha/incerto no envio do dia: avisa o cliente, dia não descontado."""
+    done = int(sub.get("sends_done") or 0)
+    total = int(sub.get("days_total") or 0)
+    if incerto:
+        motivo = (
+            "O envio de hoje ficou <b>em conferência</b>: ele pode ter sido "
+            "entregue, então não repetimos no mesmo dia pra não duplicar."
+        )
+    else:
+        motivo = "O envio de hoje <b>não foi realizado</b> por uma falha temporária."
+    text = (
+        f"<b>{label}: envio de hoje</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"ID: <code>{html.escape(str(sub['game_id']))}</code>\n\n"
+        f"{motivo}\n\n"
+        f"Este dia <b>não foi descontado</b> do seu plano "
+        f"(<b>{done}/{total}</b> entregas realizadas). "
+        "A próxima tentativa é automática na janela seguinte. "
+        "Acompanhe em <b>Meus envios</b>."
+    )
+    try:
+        await bot.send_message(int(sub["user_id"]), text)
+    except Exception:  # noqa: BLE001
+        logger.exception("Falha ao avisar falha autolike sub=%s", sub.get("id"))
+
+
 async def handle_autolike_no_delivery(
     bot: Bot,
     db: Database,
@@ -252,11 +295,17 @@ async def watch_ffhub_autolikes(
                             "não será repetido no mesmo dia | sub=%s",
                             sub_id,
                         )
+                        await notify_autolike_failure(
+                            bot, sub, label="Auto Like 500", incerto=True
+                        )
                     else:
                         await db.retry_ffhub_autolike_later(
                             sub_id,
                             result_text=str(result.data or result.error or ""),
                             delay_seconds=900,
+                        )
+                        await notify_autolike_failure(
+                            bot, sub, label="Auto Like 500"
                         )
                     continue
 
@@ -438,6 +487,7 @@ async def watch_autosystem_autolikes(
                 result = await autosystem_likes_api.send_like(
                     str(sub["game_id"]),
                     quantity=220,
+                    region=str(sub.get("region") or "BR"),
                 )
                 if not result.ok:
                     logger.warning(
@@ -453,6 +503,10 @@ async def watch_autosystem_autolikes(
                             result_text=str(result.data or result.error or ""),
                             delay_seconds=900,
                         )
+                    await notify_autolike_failure(
+                        bot, sub, label="Auto Like 220",
+                        incerto=result.status == 0,
+                    )
                     continue
 
                 data = result.data if isinstance(result.data, dict) else {}
@@ -467,12 +521,21 @@ async def watch_autosystem_autolikes(
 
                 before = _to_int(data.get("likes_before"))
                 after = _to_int(data.get("likes_after"))
-                sent = _to_int(data.get("likes_sent")) or 0
+                reported = _to_int(data.get("likes_sent"))
                 confirmed = _to_int(data.get("likes_confirmed"))
-                if before is not None and after is not None and after >= before:
-                    sent = max(sent, after - before)
-                if confirmed is not None:
-                    sent = max(sent, confirmed)
+                # Recibo e contagem do dia: SÓ o delta medido antes/depois.
+                # Sem contador, usa o menor entre reportado e confirmado;
+                # nunca o maior (dizia +220 com antes/depois mostrando menos).
+                if before is not None and after is not None:
+                    sent = max(0, after - before)
+                elif reported is not None and confirmed is not None:
+                    sent = max(0, min(reported, confirmed))
+                elif confirmed is not None:
+                    sent = max(0, confirmed)
+                elif reported is not None:
+                    sent = max(0, reported)
+                else:
+                    sent = 0
 
                 nickname = str(data.get("nickname") or "Jogador")
                 if sent <= 0:
@@ -566,49 +629,98 @@ async def watch_likesystem_reserved(
     likesystem_api: LikeSystemApi,
     config=None,
 ) -> None:
-    """Envia pedidos reservados de 2000 likes às 04:10 horário de Brasília."""
-    from zoneinfo import ZoneInfo
+    """Envia pedidos reservados de 2000 likes a partir das 04:10 BRT.
 
-    tz_br = ZoneInfo("America/Sao_Paulo")
+    Catch-up: se o bot estava fora ou o lote estourou a janela, o restante
+    sai na sequência (serial), nunca espera o dia seguinte em silêncio.
+    Um pedido reservado depois das 04:10 só vence nas 04:10 do dia seguinte.
+    """
+    from app.database.db import next_autolike_send_epoch
+
     while True:
         try:
-            from datetime import datetime
-
-            now = datetime.now(tz_br)
-            if now.hour == 4 and 10 <= now.minute < 20:
-                orders = await db.reserved_likesystem_orders(limit=50)
-                for order in orders:
+            orders = await db.reserved_likesystem_orders(limit=50)
+            now_ts = int(time.time())
+            for order in orders:
+                reserved_at = int(order.get("updated_at") or order.get("created_at") or 0)
+                # Vence na primeira 04:10 depois da reserva. Reserva feita
+                # antes das 04:10 de hoje vence hoje; depois, amanhã.
+                due = next_autolike_send_epoch(reserved_at - 1) if reserved_at else 0
+                if now_ts < due:
+                    continue
+                try:
+                    receipt = await deliver_likesystem_2k(
+                        bot, db, likesystem_api, order, config,
+                    )
+                    await bot.send_message(int(order["user_id"]), receipt)
+                except Like2kFailure as exc:
+                    # Devolução ou análise: cliente é avisado na hora.
                     try:
-                        receipt = await deliver_likesystem_2k(
-                            bot, db, likesystem_api, order, config,
+                        await bot.send_message(
+                            int(order["user_id"]), exc.client_text
                         )
-                        await bot.send_message(int(order["user_id"]), receipt)
-                    except Like2kFailure as exc:
-                        # Devolução ou análise: cliente é avisado na hora.
-                        try:
-                            await bot.send_message(
-                                int(order["user_id"]), exc.client_text
-                            )
-                        except Exception:  # noqa: BLE001
-                            logger.exception(
-                                "Falha ao avisar cliente do 2K reservado %s",
-                                order["id"],
-                            )
                     except Exception:  # noqa: BLE001
                         logger.exception(
-                            "Falha ao enviar 2K reservado | order=%s uid=%s",
+                            "Falha ao avisar cliente do 2K reservado %s",
                             order["id"],
-                            order.get("game_id"),
                         )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "Falha ao enviar 2K reservado | order=%s uid=%s",
+                        order["id"],
+                        order.get("game_id"),
+                    )
         except Exception:  # noqa: BLE001
             logger.exception("Erro no agendador de 2K reservados")
 
         await asyncio.sleep(30)
 
 
+
+async def watch_autolike2220(bot: Bot, db: Database, orquestrador) -> None:
+    """Rodada Auto Like 2220 às 13:01 BRT, serial, um ID por vez.
+
+    Catch-up no mesmo dia: assinatura devida (next_send_at vencido) roda
+    quando o bot voltar; a tabela de tentativas UNIQUE(assinatura, data)
+    garante que o mesmo dia nunca envia duas vezes. Depois da rodada,
+    next_send_at avança pra amanhã 13:01 também sem desconto.
+    """
+    from app.database.db import next_autolike2220_send_epoch
+
+    while True:
+        try:
+            due = await db.due_autolike2220(limit=50)
+            for sub in due:
+                if not await db.is_autolike_active(int(sub["id"])):
+                    continue
+                resultados = await orquestrador.executar_rodada([sub])
+                resultado = resultados[0] if resultados else None
+                if resultado is not None and not resultado.dia_descontado:
+                    # Gate/falha/análise: dia não descontado, próxima
+                    # tentativa amanhã 13:01 (não repica o dia todo).
+                    await db.finish_autolike2220_day(
+                        int(sub["id"]),
+                        dia_descontado=False,
+                        result_text=str(resultado.to_dict()),
+                    )
+                elif resultado is not None and resultado.dia_descontado:
+                    updated = await db.get_autolike_subscription(int(sub["id"]))
+                    if (
+                        updated
+                        and updated["status"] == "completed"
+                        and int(updated["order_id"]) > 0
+                    ):
+                        await db.update_order_status(
+                            int(updated["order_id"]), "delivered"
+                        )
+        except Exception:  # noqa: BLE001
+            logger.exception("Erro no agendador Auto Like 2220")
+        await asyncio.sleep(30)
+
+
 async def main() -> None:
     config = load_config()
-    logger.info("AURORA_BUILD=SEM_EMOJI_PAINEL_DONO_2026_12_13")
+    logger.info("AURORA_BUILD=BOTTG_2220_MENU_MP_2026_12_15")
     logger.info("BOTTG_PRODUTOS=kasane-loja-v1")
 
     bot = Bot(
@@ -697,6 +809,79 @@ async def main() -> None:
     else:
         logger.warning("Loja de produtos kasane sem BOTTG_SERVICE_KEY: Produtos indisponível.")
 
+    # Auto Like 2220: primeira etapa pela kasane (chave de serviço que o
+    # Bottg já tem), segunda pelo Like System. Nenhuma chave nova.
+    reserva_kasane = ReservaKasaneApi(
+        private_setting("KASANE_URL", config.kasane_url),
+        private_setting("BOTTG_SERVICE_KEY", config.bottg_service_key),
+    )
+
+    async def _notify_2220_client(assinatura, texto, resultado) -> None:
+        chat_id = assinatura.get("notify_chat_id") or assinatura.get("user_id")
+        kwargs = {}
+        if assinatura.get("notify_thread_id") is not None:
+            kwargs["message_thread_id"] = int(assinatura["notify_thread_id"])
+        try:
+            await bot.send_message(int(chat_id), texto, **kwargs)
+        except Exception:  # noqa: BLE001
+            logger.exception("Falha ao avisar cliente 2220 sub=%s", assinatura.get("id"))
+
+    async def _notify_2220_owner(texto, resultado) -> None:
+        for admin_id in config.admin_ids:
+            try:
+                await bot.send_message(int(admin_id), texto)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _aplicar_dia_2220(assinatura, resultado) -> int:
+        updated = await db.finish_autolike2220_day(
+            int(assinatura["id"]),
+            dia_descontado=True,
+            result_text=str(resultado.to_dict()),
+            nickname=resultado.nick,
+            likes_before=resultado.antes,
+            likes_after=resultado.depois,
+            likes_sent=int(resultado.total or 0),
+        )
+        if not updated:
+            return 0
+        return max(0, int(updated["days_total"]) - int(updated["sends_done"]))
+
+    async def _perfil_2220(game_id: str):
+        info = await likesystem_api.player_info(str(game_id))
+        if info.ok and isinstance(info.data, dict):
+            basic = info.data.get("basicInfo") or {}
+            return {"nick": basic.get("nickname"), "likes": basic.get("liked")}
+        return None
+
+    autolike2220 = Orquestrador2220(
+        db.db,
+        reserva_fn=reserva_kasane.enviar220,
+        scarpe_fn=lambda gid, qtd: likesystem_api.send_likes(gid, amount=qtd),
+        notify_client=_notify_2220_client,
+        notify_owner=_notify_2220_owner,
+        aplicar_dia=_aplicar_dia_2220,
+        perfil_fn=_perfil_2220,
+    )
+    if reserva_kasane.configured and likesystem_api.configured:
+        logger.info("Auto Like 2220 configurado (rodada 13:01 BRT).")
+    else:
+        logger.warning(
+            "Auto Like 2220 indisponível: falta %s.",
+            "chave de serviço da kasane" if not reserva_kasane.configured
+            else "usuário/senha Like System",
+        )
+    for tentativa in getattr(db, "tentativas_2220_analise", []):
+        await _notify_2220_owner(
+            "<b>Auto Like 2220 em análise</b>\n\n"
+            f"Assinatura: <code>{tentativa.get('subscription_id')}</code>\n"
+            f"ID: <code>{tentativa.get('game_id')}</code>\n"
+            f"Data: {tentativa.get('data_brt')}\n"
+            "Envio interrompido por restart: conferir o perfil antes de "
+            "qualquer nova tentativa. O dia não foi descontado.",
+            None,
+        )
+
     hublike_api = HublikeApi(
         private_setting("HUBLIKE_URL", os.getenv("HUBLIKE_URL", "")),
         enabled=private_setting("HUBLIKE_ENABLED") == "1",
@@ -708,10 +893,23 @@ async def main() -> None:
         config.api_base_url,
         private_setting("PASSE_API_KEY", config.passe_api_key),
     )
+    if owner_settings.get("MERCADOPAGO_ACCESS_TOKEN") and not config.mp_access_token:
+        logger.warning(
+            "Token Mercado Pago só existe no painel/banco: mover pra env "
+            "MERCADOPAGO_ACCESS_TOKEN na Square e apagar do painel depois. "
+            "Por enquanto ele continua valendo pra não quebrar o Pix."
+        )
     gateway = MercadoPagoGateway(
         private_setting("MERCADOPAGO_ACCESS_TOKEN", config.mp_access_token),
         notification_url=(
             config.payment_notification_url if config.webhook_public_url else ""
+        ),
+        webhook_secret=config.mp_webhook_secret,
+        token_source=(
+            "database"
+            if owner_settings.get("MERCADOPAGO_ACCESS_TOKEN")
+            and not config.mp_access_token
+            else "config"
         ),
     )
 
@@ -743,6 +941,8 @@ async def main() -> None:
     dp["api_orders"] = delivery.api_orders
     dp["hublike_api"] = hublike_api
     dp["kasane_produtos"] = kasane_produtos
+    dp["reserva_kasane"] = reserva_kasane
+    dp["autolike2220"] = autolike2220
     dp["support_ai"] = support_ai
     dp["support_agent"] = support_agent
 
@@ -793,6 +993,12 @@ async def main() -> None:
     )
     logger.info("Agendador de 2K reservados iniciado (04:10 BRT).")
 
+    autolike2220_task = asyncio.create_task(
+        watch_autolike2220(bot, db, autolike2220),
+        name="autolike2220-watcher",
+    )
+    logger.info("Agendador Auto Like 2220 iniciado (13:01 BRT).")
+
     # Confirmação automática: o watcher fica ativo mesmo antes do token
     # ser cadastrado no painel; assim a configuração passa a valer imediatamente.
     backup_task = asyncio.create_task(
@@ -825,12 +1031,24 @@ async def main() -> None:
     # Telegram usa polling. Antes de iniciar, removemos e confirmamos a remoção
     # de qualquer webhook antigo para evitar TelegramConflictError.
     runner = None
+    web_app = build_webhook_app(config, db, gateway, delivery)
+    runner = await start_webhook_server(web_app, config)
     if config.webhook_public_url:
-        web_app = build_webhook_app(config, db, gateway, delivery)
-        runner = await start_webhook_server(web_app, config)
         logger.info(
             "Webhook Mercado Pago disponível em %s",
             config.payment_notification_url,
+        )
+    else:
+        logger.warning(
+            "WEBHOOK_PUBLIC_URL não definida: notification_url não será "
+            "anunciada ao Mercado Pago (Pix segue por polling/Já paguei). "
+            "Defina a env com o domínio público do app pra ligar o webhook."
+        )
+    if not config.mp_webhook_secret:
+        logger.warning(
+            "MERCADOPAGO_WEBHOOK_SECRET não definida: webhook aceito sem "
+            "assinatura (status é reconsultado no MP antes de entregar). "
+            "Defina o segredo no painel do Mercado Pago + env pra validar."
         )
 
     try:
@@ -943,6 +1161,11 @@ async def main() -> None:
                 await likesystem_task
             except asyncio.CancelledError:
                 pass
+        autolike2220_task.cancel()
+        try:
+            await autolike2220_task
+        except asyncio.CancelledError:
+            pass
         if backup_task:
             backup_task.cancel()
             try:

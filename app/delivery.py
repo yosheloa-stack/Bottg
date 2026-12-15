@@ -133,6 +133,7 @@ class DeliveryService:
             "ffhub_like_once",
             "autosystem_autolike",
             "likesystem_2k",
+            "autolike2220",
         }:
             if order["status"] in {"awaiting_id", "active"}:
                 return True
@@ -144,6 +145,16 @@ class DeliveryService:
                     "Seus <b>2.000 likes</b> estão prontos para envio.\n\n"
                     "Agora envie somente o <b>ID</b> da conta que vai receber "
                     "os likes."
+                )
+            elif product.delivery == "autolike2220":
+                prompt = (
+                    "<b>Pagamento confirmado!</b>\n\n"
+                    "Seu <b>Auto Like 2220</b> está liberado.\n"
+                    f"Período: <b>{days} dias</b> · envio diário às "
+                    "<b>13:01</b> (horário de Brasília).\n\n"
+                    "Agora envie somente o <b>ID</b> da conta que vai receber "
+                    "os likes. Depois acompanhe cada envio em "
+                    "<b>Meus envios</b>."
                 )
             elif product.delivery == "ffhub_like_once":
                 prompt = texts.LIKE2_SINGLE_ASK_ID
@@ -229,11 +240,19 @@ class DeliveryService:
         if product.delivery == "vip_access":
             try:
                 days = int(order.get("plan_days") or product.days or 30)
-                vip = await self.db.extend_vip(
-                    int(order["user_id"]),
-                    days,
-                    int(order["user_id"]),
-                )
+                # Crash entre estender e marcar delivered: o registro em
+                # payments (order_id UNIQUE) prova que já estendeu uma vez.
+                ja_registrado = await self.db.payment_for_order(order_id)
+                if ja_registrado:
+                    vip = await self.db.get_vip(int(order["user_id"])) or {
+                        "expires_at": ja_registrado.get("expires_at") or 0
+                    }
+                else:
+                    vip = await self.db.extend_vip(
+                        int(order["user_id"]),
+                        days,
+                        int(order["user_id"]),
+                    )
                 await self.db.update_order_status(order_id, "delivered")
                 expires_at = int(vip.get("expires_at") or 0)
                 try:
@@ -317,8 +336,18 @@ class DeliveryService:
                 await self._notify_failure(order)
                 return False
 
-        # Marca como pago antes de tentar entregar
-        await self.db.update_order_status(order_id, "paid")
+        # Claim atômico antes do envio externo: crash no meio deixa o
+        # pedido em 'sending' pra análise, nunca reenvia no escuro.
+        claimed = False
+        for from_status in ("pending", "paid", "expired"):
+            if await self.db.transition_order_status(
+                order_id, from_status, "sending"
+            ):
+                claimed = True
+                break
+        if not claimed:
+            fresh = await self.db.get_order(order_id) or order
+            return fresh.get("status") == "delivered"
 
         game_id = order["game_id"]
         try:

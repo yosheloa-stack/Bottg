@@ -21,6 +21,7 @@ from app.database import Database
 from app.keyboards.inline import back_home
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
+from app.services.likes import measured_delta
 from app.services.likesystem import LikeSystemApi
 from app.utils import clean_game_id
 
@@ -99,6 +100,7 @@ async def receive_paid_autolike_uid(
         "ffhub_autolike",
         "ffhub_like_once",
         "autosystem_autolike",
+        "autolike2220",
         "likesystem_2k",
     }:
         await db.update_order_status(order["id"], "failed")
@@ -111,13 +113,16 @@ async def receive_paid_autolike_uid(
 
     await db.set_order_game_id(order["id"], uid)
 
-    if product.delivery in {"autosystem_autolike", "ffhub_autolike"}:
-        # Antes de ativar, o cliente escolhe a região (servidor) da conta.
+    if product.delivery in {"autosystem_autolike", "ffhub_autolike", "autolike2220"}:
+        # Região travada em BR: o envio diário não recebe outra região,
+        # então a tela diz isso antes de ativar (sem prometer o que não sai).
         await message.reply(
-            "<b>Escolha a região da sua conta</b>\n"
-            f"ID: <code>{uid}</code>\n\n"
-            "Toque na sigla do servidor do seu Free Fire "
-            "(ex.: BR = Brasil, IND = Índia).",
+            "<b>Confirmar ativação</b>\n"
+            f"ID: <code>{uid}</code>\n"
+            "Região: <b>BR</b> (Brasil)\n\n"
+            "Os envios de Auto Like funcionam somente para contas da "
+            "região <b>BR</b> no momento. Se a sua conta é BR, toque em "
+            "<b>Ativar (BR)</b> para concluir.",
             reply_markup=_region_keyboard(int(order["id"])),
         )
         return
@@ -168,23 +173,51 @@ async def receive_paid_autolike_uid(
 
         data = result.data if isinstance(result.data, dict) else {}
         parsed_like = parse_like_delivery(data)
-        sent = parsed_like["sent"]
-        sent_display = sent if sent is not None else "—"
+        before = parsed_like["before"]
+        after = parsed_like["after"]
+        delta = measured_delta(before, after)
+        sent_display = delta if delta is not None else "—"
         nick = parsed_like["nickname"]
 
         await db.update_order_status(order["id"], "delivered", str(data))
         await db.decrement_stock(order["product_code"])
 
+        receipt_lines = [
+            "<b>LIKE2 ENVIADO</b>",
+            "━━━━━━━━━━━━━━━━━━━━",
+            f"Jogador: <b>{html.escape(str(nick))}</b>",
+            f"ID: <code>{uid}</code>",
+        ]
+        if before is not None:
+            receipt_lines.append(f"Likes antes: <b>{before}</b>")
+        receipt_lines.append(f"Enviados: <b>+{sent_display}</b>")
+        if after is not None:
+            receipt_lines.append(f"Likes depois: <b>{after}</b>")
+        receipt_lines += ["", "Pedido concluído com sucesso."]
         await sending.edit_text(
-            "<b>LIKE2 ENVIADO</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"Jogador: <b>{nick}</b>\n"
-            f"ID: <code>{uid}</code>\n"
-            f"Enviados: <b>+{sent_display}</b>\n\n"
-            "Pedido concluído com sucesso.",
+            "\n".join(receipt_lines),
             reply_markup=back_home(),
         )
         return
+
+
+async def _existing_active_sub(db: Database, user_id: int, uid: str, provider: str):
+    """Assinatura ativa do mesmo usuário+ID+plano, se houver (soma de dias)."""
+    fetch = getattr(db, "autolike_subscriptions_for", None)
+    if not callable(fetch):
+        return None
+    try:
+        rows = await fetch(user_id=user_id, limit=50)
+    except Exception:  # noqa: BLE001
+        return None
+    for row in rows or []:
+        if (
+            str(row.get("game_id")) == str(uid)
+            and str(row.get("provider") or "") == provider
+            and str(row.get("status") or "active") == "active"
+        ):
+            return row
+    return None
 
 
 async def _activate_autolike(
@@ -196,7 +229,12 @@ async def _activate_autolike(
     uid: str,
     region: str,
 ) -> None:
-    """Cria a assinatura (220 ou 500/1000) depois que a região foi escolhida."""
+    """Cria (ou soma dias na) assinatura 220, 500 ou 2220 após o ID.
+
+    Mesmo usuário + mesmo ID + mesmo plano nunca duplica: os dias somam
+    na assinatura ativa existente. Região é BR (única entregue hoje).
+    """
+    region = "BR"
     user_id = int(order["user_id"])
     product = config.products.get(order["product_code"])
     if not product:
@@ -209,88 +247,150 @@ async def _activate_autolike(
         return
     days = int(order.get("plan_days") or product.days or 0)
 
-    if product.delivery == "autosystem_autolike":
-        if not 1 <= days <= 90:
-            await db.update_order_status(order["id"], "failed")
-            await message.reply(
-                "O período deste pedido está inválido. Fale com o suporte."
-            )
-            return
+    plans = {
+        "autosystem_autolike": ("autosystem", "220 LIKE", "220 likes", 90),
+        "ffhub_autolike": ("ffhub", "500/1000+ LIKE", "500 a 1.000 likes", 365),
+        "autolike2220": ("reserva2220", "2220 LIKE", "2.220 likes", 90),
+    }
+    provider, plan_label, per_send, max_days = plans.get(
+        product.delivery, ("ffhub", "500/1000+ LIKE", "500 a 1.000 likes", 365)
+    )
 
-        if not autosystem_likes_api.enabled:
-            await db.update_order_status(order["id"], "failed")
-            await message.reply(
-                "O serviço não está configurado no momento. "
-                "Fale com o suporte."
-            )
-            return
-
-        await db.create_autosystem_autolike_subscription(
-            order_id=order["id"],
-            user_id=user_id,
-            game_id=uid,
-            days_total=days,
-        )
-        await db.set_autolike_region(order_id=order["id"], region=region)
-        await db.update_order_status(order["id"], "active")
-        await db.decrement_stock(order["product_code"])
-
-        await send_fancy(
-            message.bot,
-            db,
-            message.chat.id,
-            activation_text(
-                plan="220 LIKE",
-                uid=uid,
-                region=region,
-                days=days,
-                per_send="220 likes",
-            ),
-            reply_markup=back_home(),
-        )
-        return
-
-    if not 1 <= days <= 365:
+    if not 1 <= days <= max_days:
         await db.update_order_status(order["id"], "failed")
         await message.reply(
             "O período deste pedido está inválido. Fale com o suporte."
         )
         return
 
-    await db.create_ffhub_autolike_subscription(
-        order_id=order["id"],
-        user_id=user_id,
-        game_id=uid,
-        days_total=days,
-    )
-    await db.set_autolike_region(order_id=order["id"], region=region)
-    await db.update_order_status(order["id"], "active")
+    if product.delivery == "autosystem_autolike" and not autosystem_likes_api.enabled:
+        await db.update_order_status(order["id"], "failed")
+        await message.reply(
+            "O serviço não está configurado no momento. "
+            "Fale com o suporte."
+        )
+        return
 
+    existing = await _existing_active_sub(db, user_id, uid, provider)
+    merged = bool(existing and int(existing.get("order_id") or 0) != int(order["id"]))
+
+    sub_id = None
+    try:
+        if product.delivery == "autolike2220":
+            create = getattr(db, "create_autolike2220_subscription", None)
+            if not callable(create):
+                raise RuntimeError("create_autolike2220_subscription ausente")
+            result = await create(
+                order_id=int(order["id"]),
+                user_id=user_id,
+                game_id=uid,
+                days_total=days,
+            )
+            if isinstance(result, (tuple, list)):
+                sub_id = int(result[0]) if result else None
+                if len(result) > 1:
+                    merged = merged or bool(result[1])
+            elif result:
+                sub_id = int(result)
+        elif product.delivery == "autosystem_autolike":
+            sub_id = await db.create_autosystem_autolike_subscription(
+                order_id=order["id"],
+                user_id=user_id,
+                game_id=uid,
+                days_total=days,
+            )
+        else:
+            sub_id = await db.create_ffhub_autolike_subscription(
+                order_id=order["id"],
+                user_id=user_id,
+                game_id=uid,
+                days_total=days,
+            )
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "Falha ao ativar Auto Like pedido=%s delivery=%s",
+            order["id"],
+            product.delivery,
+        )
+        await db.update_order_status(order["id"], "review")
+        await _alert_admins(
+            message.bot,
+            config,
+            order,
+            f"Ativação do {plan_label} falhou após o pagamento; "
+            "pedido em análise para ativação manual.",
+            title="Auto Like: pedido precisa de atenção",
+        )
+        await message.answer(
+            "<b>Pagamento confirmado!</b>\n\n"
+            "Seu plano está sendo ativado pela equipe e você será avisado "
+            "aqui assim que estiver pronto. Guarde o número do pedido: "
+            f"<code>#{order['id']}</code>",
+            reply_markup=back_home(),
+        )
+        return
+
+    if sub_id:
+        try:
+            await db.set_autolike_region(subscription_id=int(sub_id), region=region)
+        except TypeError:
+            await db.set_autolike_region(order_id=order["id"], region=region)
+    await db.update_order_status(order["id"], "active")
+    await db.decrement_stock(order["product_code"])
+
+    next_send_ts = None
+    if sub_id:
+        get_sub = getattr(db, "get_autolike_subscription", None)
+        if callable(get_sub):
+            try:
+                sub = await get_sub(int(sub_id))
+            except Exception:  # noqa: BLE001
+                sub = None
+            if sub:
+                next_send_ts = sub.get("next_send_at")
+    if not next_send_ts and product.delivery == "autolike2220":
+        next_send_ts = _next_1301_epoch()
+
+    footer = None
+    if merged:
+        footer = (
+            f"Dias somados ao plano existente deste ID: <b>+{days} dias</b>.\n"
+            "Acompanhe em <b>Meus envios</b>."
+        )
+    elif product.delivery == "autolike2220":
+        footer = (
+            "Envio diário às <b>13:01</b> (horário de Brasília).\n"
+            "Acompanhe cada envio em <b>Meus envios</b>."
+        )
     await send_fancy(
         message.bot,
         db,
         message.chat.id,
         activation_text(
-            plan="500/1000+ LIKE",
+            plan=plan_label,
             uid=uid,
             region=region,
             days=days,
-            per_send="500 a 1.000 likes",
+            per_send=per_send,
+            next_send_ts=int(next_send_ts) if next_send_ts else None,
+            footer=footer,
         ),
         reply_markup=back_home(),
     )
 
 
 def _region_keyboard(order_id: int) -> InlineKeyboardMarkup:
-    buttons = [
-        InlineKeyboardButton(text=code, callback_data=f"alreg:{order_id}:{code}")
-        for code in REGIONS
-    ]
-    rows = [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
-    rows.append(
-        [InlineKeyboardButton(text="Cancelar", callback_data="cancel")]
+    # Só BR: é a única região que o envio diário entrega hoje.
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Ativar (BR)", callback_data=f"alreg:{order_id}:BR"
+                )
+            ],
+            [InlineKeyboardButton(text="Cancelar", callback_data="cancel")],
+        ]
     )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @router.callback_query(F.data.startswith("alreg:"))
@@ -308,6 +408,25 @@ async def choose_autolike_region(
         return
     region = region.upper()
     order = await db.get_order(order_id)
+    if region != "BR":
+        # Botão antigo de outra região: não ativa prometendo o que não sai.
+        await callback.answer(
+            "Os envios funcionam somente para a região BR no momento.",
+            show_alert=True,
+        )
+        if callback.message and order and order.get("game_id"):
+            try:
+                await callback.message.edit_text(
+                    "<b>Confirmar ativação</b>\n"
+                    f"ID: <code>{order['game_id']}</code>\n"
+                    "Região: <b>BR</b> (Brasil)\n\n"
+                    "Os envios de Auto Like funcionam somente para contas "
+                    "da região <b>BR</b> no momento.",
+                    reply_markup=_region_keyboard(order_id),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return
     if (
         region not in REGIONS
         or not order
@@ -363,13 +482,15 @@ def _failure_is_definite(result) -> bool:
     return True
 
 
-async def _alert_2k_admins(bot: Bot, config, order: dict, detail: str) -> None:
+async def _alert_admins(
+    bot: Bot, config, order: dict, detail: str, *, title: str
+) -> None:
     admin_ids = getattr(config, "admin_ids", ()) or ()
     for admin_id in admin_ids:
         try:
             await bot.send_message(
                 int(admin_id),
-                "<b>2000 Likes: pedido precisa de atenção</b>\n"
+                f"<b>{html.escape(title)}</b>\n"
                 f"Pedido: <code>#{order['id']}</code>\n"
                 f"Cliente: <code>{order['user_id']}</code>\n"
                 f"ID: <code>{order.get('game_id') or ''}</code>\n"
@@ -379,6 +500,12 @@ async def _alert_2k_admins(bot: Bot, config, order: dict, detail: str) -> None:
             )
         except Exception:  # noqa: BLE001
             pass
+
+
+async def _alert_2k_admins(bot: Bot, config, order: dict, detail: str) -> None:
+    await _alert_admins(
+        bot, config, order, detail, title="2000 Likes: pedido precisa de atenção"
+    )
 
 
 async def deliver_likesystem_2k(
@@ -634,3 +761,91 @@ async def cb_ls2k_reserve(
         "Se algo falhar, o valor volta para o seu saldo e você é avisado.",
         reply_markup=back_home(),
     )
+
+
+# ---------------------------------------------------------------------------
+# Aviso de falha do Auto Like ao cliente (sem nome de provedor).
+# O agendador diário (bot.py) deve chamar notify_autolike_failure quando a
+# tentativa do dia falhar, em vez de seguir em silêncio.
+# ---------------------------------------------------------------------------
+def autolike_failure_text(
+    *,
+    plan_label: str,
+    game_id: str,
+    nickname: str | None = None,
+    next_at: int | None = None,
+    done: int | None = None,
+    total: int | None = None,
+) -> str:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    lines = [
+        f"<b>{html.escape(plan_label)}: envio de hoje não realizado</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
+    if nickname:
+        lines.append(f"Nick: <b>{html.escape(str(nickname))}</b>")
+    lines.append(f"ID: <code>{html.escape(str(game_id))}</code>")
+    lines.append("")
+    lines.append(
+        "Não foi possível entregar os likes de hoje. "
+        "Este dia <b>não foi descontado</b> do seu plano."
+    )
+    if done is not None and total is not None:
+        lines.append(f"Entregas realizadas: <b>{done}/{total}</b>")
+    if next_at:
+        when = datetime.fromtimestamp(
+            int(next_at), ZoneInfo("America/Sao_Paulo")
+        ).strftime("%d/%m/%Y às %H:%M")
+        lines.append(f"Nova tentativa automática: <b>{when}</b> (horário de Brasília).")
+    lines.append("")
+    lines.append("Você não precisa fazer nada. Se repetir, fale com o suporte.")
+    return "\n".join(lines)
+
+
+async def notify_autolike_failure(
+    bot: Bot,
+    sub: dict,
+    *,
+    plan_label: str,
+    nickname: str | None = None,
+    next_at: int | None = None,
+) -> None:
+    """Avisa o cliente (e o grupo vinculado, se houver) da falha do dia."""
+    text = autolike_failure_text(
+        plan_label=plan_label,
+        game_id=str(sub.get("game_id") or ""),
+        nickname=nickname or sub.get("nickname"),
+        next_at=next_at if next_at is not None else sub.get("next_send_at"),
+        done=int(sub.get("sends_done") or 0),
+        total=int(sub.get("days_total") or 0),
+    )
+    try:
+        await bot.send_message(int(sub["user_id"]), text, reply_markup=back_home())
+    except Exception:  # noqa: BLE001
+        logger.exception("Falha ao avisar cliente do Auto Like sub=%s", sub.get("id"))
+    notify_chat_id = sub.get("notify_chat_id")
+    if notify_chat_id is not None:
+        kwargs = {}
+        if sub.get("notify_thread_id") is not None:
+            kwargs["message_thread_id"] = int(sub["notify_thread_id"])
+        try:
+            await bot.send_message(int(notify_chat_id), text, **kwargs)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Falha ao avisar grupo do Auto Like sub=%s", sub.get("id")
+            )
+
+
+def _next_1301_epoch() -> int:
+    """Próxima janela das 13:01 (horário de Brasília)."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("America/Sao_Paulo")
+    now = datetime.now(tz)
+    target = now.replace(hour=13, minute=1, second=0, microsecond=0)
+    if now >= target:
+        target += timedelta(days=1)
+    return int(target.timestamp())

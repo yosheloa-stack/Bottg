@@ -250,6 +250,24 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_payments_kind ON payments(kind, created_at);
+
+-- Pedidos que somaram dias numa assinatura existente (recompra mesmo ID):
+-- retry do mesmo pedido nunca soma de novo.
+CREATE TABLE IF NOT EXISTS payment_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id   INTEGER NOT NULL,
+    event      TEXT NOT NULL,
+    detail     TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payment_events_order
+ON payment_events(order_id, created_at);
+
+CREATE TABLE IF NOT EXISTS autolike_merged_orders (
+    order_id        INTEGER PRIMARY KEY,
+    subscription_id INTEGER NOT NULL,
+    created_at      INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id, created_at);
 """
 
@@ -262,6 +280,9 @@ AUTOLIKE_SEND_MINUTE = 10
 # até as 11:00; depois disso fica para a janela do dia seguinte.
 AUTOLIKE_ZERO_RETRY_DELAY = 3 * 60 * 60
 AUTOLIKE_ZERO_LAST_RETRY_HOUR = 11
+# Auto Like 2220: rodada própria às 13:01 BRT (nunca remarcar pra 04:10).
+AUTOLIKE2220_SEND_HOUR = 13
+AUTOLIKE2220_SEND_MINUTE = 1
 
 
 def next_autolike_send_epoch(now_ts: int | None = None) -> int:
@@ -272,6 +293,28 @@ def next_autolike_send_epoch(now_ts: int | None = None) -> int:
     target = now.replace(hour=AUTOLIKE_SEND_HOUR, minute=AUTOLIKE_SEND_MINUTE, second=0, microsecond=0)
     if now >= target:
         target += timedelta(days=1)
+    return int(target.timestamp())
+
+
+def next_autolike2220_send_epoch(now_ts: int | None = None) -> int:
+    """Próxima rodada 13:01 BRT estritamente depois de agora."""
+    now = datetime.fromtimestamp(int(now_ts or time.time()), BRAZIL_TZ)
+    target = now.replace(
+        hour=AUTOLIKE2220_SEND_HOUR, minute=AUTOLIKE2220_SEND_MINUTE,
+        second=0, microsecond=0,
+    )
+    if now >= target:
+        target += timedelta(days=1)
+    return int(target.timestamp())
+
+
+def autolike2220_due_epoch(now_ts: int | None = None) -> int:
+    """Horário da rodada de hoje (13:01 BRT), para catch-up no mesmo dia."""
+    now = datetime.fromtimestamp(int(now_ts or time.time()), BRAZIL_TZ)
+    target = now.replace(
+        hour=AUTOLIKE2220_SEND_HOUR, minute=AUTOLIKE2220_SEND_MINUTE,
+        second=0, microsecond=0,
+    )
     return int(target.timestamp())
 
 
@@ -292,6 +335,7 @@ class Database:
         self._path = path
         self._db: Optional[aiosqlite.Connection] = None
         self._tx_lock = asyncio.Lock()
+        self.tentativas_2220_analise: list[dict[str, Any]] = []
 
     async def _begin(self) -> None:
         """BEGIN IMMEDIATE mesmo se outra escrita deixou uma transação implícita aberta."""
@@ -337,7 +381,9 @@ class Database:
                 "ADD COLUMN region TEXT"
             )
 
-        # Planos ativos passam a seguir a janela fixa das 04:10.
+        # Planos 220/500 ativos seguem a janela fixa das 04:10. O 2220
+        # (provider reserva2220) tem rodada própria 13:01 e NUNCA é
+        # remarcado aqui — senão todo restart jogaria o 2220 pras 04:10.
         now_ts = int(time.time())
         next_send = next_autolike_send_epoch(now_ts)
         await self._db.execute(
@@ -345,9 +391,22 @@ class Database:
             UPDATE ffhub_autolike_subscriptions
             SET next_send_at = ?, updated_at = ?
             WHERE status = 'active' AND next_send_at > ?
+              AND provider != 'reserva2220'
             """,
             (next_send, now_ts, now_ts),
         )
+
+        # payment_id único: um pagamento MP não pode pertencer a dois pedidos.
+        # Se o banco vivo já tiver duplicado, não derruba o boot: mantém o
+        # índice comum e o tratamento de duplicado no código.
+        try:
+            await self._db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_payment_id_unique "
+                "ON orders(payment_id) "
+                "WHERE payment_id IS NOT NULL AND payment_id != ''"
+            )
+        except Exception:  # noqa: BLE001 - duplicado legado não pode travar o bot
+            pass
 
         async with self._db.execute("PRAGMA table_info(orders)") as cur:
             order_columns = {str(row["name"]) for row in await cur.fetchall()}
@@ -408,6 +467,21 @@ class Database:
             already_backfilled = await cur.fetchone() is not None
         if not already_backfilled:
             await self._backfill_rental_payments()
+
+        # Auto Like 2220: tabela de tentativas + restart no meio do envio
+        # vira análise (nunca re-dispara). Afetadas ficam pra alertar o dono.
+        try:
+            from app.services.autolike2220 import (
+                ensure_schema as _ensure_2220,
+                recuperar_processando as _recuperar_2220,
+            )
+
+            await _ensure_2220(self._db)
+            self.tentativas_2220_analise = await _recuperar_2220(
+                self._db, agora_ts=int(time.time())
+            )
+        except Exception:  # noqa: BLE001 - 2220 não pode travar o boot
+            self.tentativas_2220_analise = []
 
         await self._db.commit()
 
@@ -1199,12 +1273,14 @@ class Database:
             rows = await cur.fetchall()
         return [dict(r) for r in rows]
 
-    async def pending_orders(self, limit: int = 100) -> list[dict[str, Any]]:
+    async def pending_orders(
+        self, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
         async with self.db.execute(
             "SELECT * FROM orders "
             "WHERE status = 'pending' AND payment_id IS NOT NULL "
-            "ORDER BY id ASC LIMIT ?",
-            (limit,),
+            "ORDER BY id ASC LIMIT ? OFFSET ?",
+            (int(limit), int(offset)),
         ) as cur:
             rows = await cur.fetchall()
         return [dict(r) for r in rows]
@@ -1768,6 +1844,37 @@ class Database:
         await self.db.commit()
         return int(cur.lastrowid or 0)
 
+    async def record_payment_event(
+        self, order_id: int, event: str, detail: str = ""
+    ) -> None:
+        await self.db.execute(
+            "INSERT INTO payment_events (order_id, event, detail, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (int(order_id), str(event)[:60], str(detail)[:500], int(time.time())),
+        )
+        await self.db.commit()
+
+    async def find_manual_payment(
+        self, *, kind: str, user_id: int, amount_cents: int, days: int,
+        note: str | None,
+    ) -> Optional[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT * FROM payments WHERE kind = ? AND user_id = ? "
+            "AND amount_cents = ? AND days = ? AND note = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (str(kind), int(user_id), int(amount_cents), int(days), note),
+        ) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def payment_for_order(self, order_id: int) -> Optional[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT * FROM payments WHERE order_id = ? ORDER BY id ASC LIMIT 1",
+            (int(order_id),),
+        ) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
     async def delete_payment(self, payment_id: int) -> bool:
         cur = await self.db.execute(
             "DELETE FROM payments WHERE id = ?", (int(payment_id),)
@@ -1878,6 +1985,181 @@ class Database:
         return [dict(r) for r in rows]
 
     # ----- Auto-Like Premium FFHub -----
+
+    async def _create_autolike_subscription(
+        self,
+        *,
+        provider: str,
+        order_id: int,
+        user_id: int,
+        game_id: str,
+        days_total: int,
+        next_send_at: int,
+    ) -> tuple[int, bool]:
+        """Cria assinatura ou soma dias na ativa do mesmo usuário+ID+plano.
+
+        Retorna (subscription_id, merged). Recomprar o mesmo plano pro mesmo
+        ID nunca duplica envio nem custo diário: os dias somam na assinatura
+        existente. Mesmo order_id repetido (retry) não soma de novo.
+        """
+        now = int(time.time())
+        days_total = max(1, int(days_total))
+        async with self.db.execute(
+            "SELECT id FROM ffhub_autolike_subscriptions WHERE order_id = ?",
+            (int(order_id),),
+        ) as cur:
+            same_order = await cur.fetchone()
+        if same_order:
+            return int(same_order["id"]), False
+        async with self.db.execute(
+            "SELECT subscription_id FROM autolike_merged_orders WHERE order_id = ?",
+            (int(order_id),),
+        ) as cur:
+            merged_order = await cur.fetchone()
+        if merged_order:
+            return int(merged_order["subscription_id"]), False
+        async with self.db.execute(
+            "SELECT id FROM ffhub_autolike_subscriptions "
+            "WHERE user_id = ? AND game_id = ? AND provider = ? "
+            "AND status = 'active' ORDER BY id DESC LIMIT 1",
+            (int(user_id), str(game_id), provider),
+        ) as cur:
+            existing = await cur.fetchone()
+        if existing:
+            sub_id = int(existing["id"])
+            await self.db.execute(
+                "UPDATE ffhub_autolike_subscriptions "
+                "SET days_total = days_total + ?, updated_at = ? WHERE id = ?",
+                (days_total, now, sub_id),
+            )
+            await self.db.execute(
+                "INSERT OR IGNORE INTO autolike_merged_orders "
+                "(order_id, subscription_id, created_at) VALUES (?, ?, ?)",
+                (int(order_id), sub_id, now),
+            )
+            await self.db.commit()
+            return sub_id, True
+        cur = await self.db.execute(
+            """
+            INSERT INTO ffhub_autolike_subscriptions
+                (order_id, user_id, game_id, days_total, sends_done,
+                 next_send_at, status, provider, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 0, ?, 'active', ?, ?, ?)
+            """,
+            (int(order_id), int(user_id), str(game_id), days_total,
+             int(next_send_at), provider, now, now),
+        )
+        await self.db.commit()
+        return int(cur.lastrowid), False
+
+    async def create_autolike2220_subscription(
+        self, order_id: int, user_id: int, game_id: str, days_total: int,
+    ) -> tuple[int, bool]:
+        """Assinatura 2220 (provider reserva2220), rodada 13:01 BRT.
+
+        Se a compra foi antes das 13:01, primeiro envio hoje; depois, amanhã
+        (catch-up do scheduler cobre restart no mesmo dia sem duplicar,
+        pela tabela de tentativas UNIQUE(assinatura, data)).
+        """
+        now = int(time.time())
+        due_today = autolike2220_due_epoch(now)
+        next_send = due_today if now < due_today else next_autolike2220_send_epoch(now)
+        return await self._create_autolike_subscription(
+            provider="reserva2220", order_id=order_id, user_id=user_id,
+            game_id=game_id, days_total=days_total, next_send_at=next_send,
+        )
+
+    async def autolike2220_subscriptions_for(
+        self, *, user_id: int, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT * FROM ffhub_autolike_subscriptions "
+            "WHERE user_id = ? AND provider = 'reserva2220' "
+            "ORDER BY id DESC LIMIT ?",
+            (int(user_id), int(limit)),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
+    async def autolike2220_history(
+        self, subscription_id: int, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """Histórico por dia do 2220 (tentativas), formato do Meus envios."""
+        try:
+            async with self.db.execute(
+                "SELECT * FROM autolike2220_attempts "
+                "WHERE subscription_id = ? ORDER BY data_brt DESC, id DESC LIMIT ?",
+                (int(subscription_id), int(limit)),
+            ) as cur:
+                rows = [dict(r) for r in await cur.fetchall()]
+        except Exception:  # noqa: BLE001 - tabela ainda não criada
+            return []
+        for row in rows:
+            row["nickname"] = row.get("nick")
+            row["likes_before"] = row.get("reserva_antes")
+            row["likes_after"] = row.get("scarpe_depois") or row.get("reserva_depois")
+            row["likes_sent"] = row.get("total_entrou") or 0
+            row["sent_at"] = row.get("concluido_em") or row.get("atualizado_em")
+        return rows
+
+    async def due_autolike2220(self, limit: int = 50) -> list[dict[str, Any]]:
+        now = int(time.time())
+        async with self.db.execute(
+            "SELECT * FROM ffhub_autolike_subscriptions "
+            "WHERE status = 'active' AND provider = 'reserva2220' "
+            "AND next_send_at <= ? ORDER BY next_send_at ASC, id ASC LIMIT ?",
+            (now, int(limit)),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
+    async def finish_autolike2220_day(
+        self, subscription_id: int, *, dia_descontado: bool,
+        result_text: str = "", nickname: str | None = None,
+        likes_before: int | None = None, likes_after: int | None = None,
+        likes_sent: int = 0,
+    ) -> dict[str, Any] | None:
+        """Fecha o dia do 2220: agenda próxima 13:01 e, só com entrega
+        confirmada (dia_descontado), conta 1 dia e grava histórico."""
+        now = int(time.time())
+        async with self.db.execute(
+            "SELECT * FROM ffhub_autolike_subscriptions WHERE id = ?",
+            (int(subscription_id),),
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return None
+        sends_done = int(row["sends_done"]) + (1 if dia_descontado else 0)
+        days_total = int(row["days_total"])
+        if row["status"] == "cancelled":
+            status = "cancelled"
+        else:
+            status = "completed" if sends_done >= days_total else "active"
+        next_send_at = 0 if status != "active" else next_autolike2220_send_epoch(now)
+        await self.db.execute(
+            "UPDATE ffhub_autolike_subscriptions SET sends_done = ?, "
+            "last_sent_at = ?, next_send_at = ?, status = ?, last_result = ?, "
+            "updated_at = ? WHERE id = ?",
+            (sends_done, now if dia_descontado else row["last_sent_at"],
+             next_send_at, status, result_text, now, int(subscription_id)),
+        )
+        if dia_descontado:
+            await self.db.execute(
+                "INSERT INTO ffhub_autolike_history (subscription_id, game_id, "
+                "nickname, likes_before, likes_after, likes_sent, raw_result, "
+                "sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(subscription_id), str(row["game_id"]), nickname,
+                 likes_before, likes_after, max(0, int(likes_sent)),
+                 result_text, now),
+            )
+        await self.db.commit()
+        async with self.db.execute(
+            "SELECT * FROM ffhub_autolike_subscriptions WHERE id = ?",
+            (int(subscription_id),),
+        ) as cur:
+            updated = await cur.fetchone()
+        return dict(updated) if updated else None
+
     async def create_ffhub_autolike_subscription(
         self,
         order_id: int,
@@ -1885,33 +2167,12 @@ class Database:
         game_id: str,
         days_total: int,
     ) -> int:
-        now = int(time.time())
-        cur = await self.db.execute(
-            """
-            INSERT OR IGNORE INTO ffhub_autolike_subscriptions
-                (order_id, user_id, game_id, days_total, sends_done,
-                 next_send_at, status, provider, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 0, ?, 'active', 'ffhub', ?, ?)
-            """,
-            (
-                order_id,
-                user_id,
-                game_id,
-                days_total,
-                next_autolike_send_epoch(now),
-                now,
-                now,
-            ),
+        sub_id, _merged = await self._create_autolike_subscription(
+            provider="ffhub", order_id=order_id, user_id=user_id,
+            game_id=game_id, days_total=days_total,
+            next_send_at=next_autolike_send_epoch(),
         )
-        await self.db.commit()
-        if cur.lastrowid:
-            return int(cur.lastrowid)
-        async with self.db.execute(
-            "SELECT id FROM ffhub_autolike_subscriptions WHERE order_id = ?",
-            (order_id,),
-        ) as existing:
-            row = await existing.fetchone()
-        return int(row["id"]) if row else 0
+        return sub_id
 
     async def create_owner_ffhub_autolike_subscription(
         self,
@@ -2224,11 +2485,12 @@ class Database:
         else:
             status = "completed" if sends_done >= days_total else "active"
 
-        next_send_at = (
-            0
-            if status != "active"
-            else next_autolike_send_epoch(now)
-        )
+        if status != "active":
+            next_send_at = 0
+        elif str(row["provider"]) == "reserva2220":
+            next_send_at = next_autolike2220_send_epoch(now)
+        else:
+            next_send_at = next_autolike_send_epoch(now)
 
         sent_value = max(0, int(likes_sent or 0))
         before_value = int(likes_before) if likes_before is not None else None
@@ -2331,33 +2593,12 @@ class Database:
         game_id: str,
         days_total: int,
     ) -> int:
-        now = int(time.time())
-        cur = await self.db.execute(
-            """
-            INSERT OR IGNORE INTO ffhub_autolike_subscriptions
-                (order_id, user_id, game_id, days_total, sends_done,
-                 next_send_at, status, provider, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 0, ?, 'active', 'autosystem', ?, ?)
-            """,
-            (
-                int(order_id),
-                int(user_id),
-                str(game_id),
-                max(1, int(days_total)),
-                next_autolike_send_epoch(now),
-                now,
-                now,
-            ),
+        sub_id, _merged = await self._create_autolike_subscription(
+            provider="autosystem", order_id=order_id, user_id=user_id,
+            game_id=game_id, days_total=days_total,
+            next_send_at=next_autolike_send_epoch(),
         )
-        await self.db.commit()
-        if cur.lastrowid:
-            return int(cur.lastrowid)
-        async with self.db.execute(
-            "SELECT id FROM ffhub_autolike_subscriptions WHERE order_id = ?",
-            (int(order_id),),
-        ) as existing:
-            row = await existing.fetchone()
-        return int(row["id"]) if row else 0
+        return sub_id
 
     async def due_autosystem_autolikes(
         self,

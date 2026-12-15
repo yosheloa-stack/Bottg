@@ -86,6 +86,9 @@ PRODUCT_ALIASES = {
     "500": "autolike500",
     "auto500": "autolike500",
     "autolike500": "autolike500",
+    "2220": "autolike2220",
+    "auto2220": "autolike2220",
+    "autolike2220": "autolike2220",
     "revenda": "reseller_access",
     "reseller": "reseller_access",
     "aluguel": "bot_rental",
@@ -470,6 +473,7 @@ async def cmd_products_status(
     for code in (
         "autolike220",
         "autolike500",
+        "autolike2220",
         "likes2k",
         "passe",
         "reseller_access",

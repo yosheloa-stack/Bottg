@@ -66,6 +66,10 @@ async def resolve_products(config: Config, db: Database) -> dict[str, ResolvedPr
     likesystem_configured = bool(
         (ls_usuario or config.ls_usuario) and (ls_senha or config.ls_senha)
     )
+    # 2220: primeira etapa pela kasane (chave de serviço que o Bottg já tem)
+    # e segunda etapa pelo Like System. Sem qualquer uma, não vende.
+    kasane_service_key = await db.get_owner_setting("BOTTG_SERVICE_KEY")
+    reserva_configured = bool(kasane_service_key or config.bottg_service_key)
     resolved: dict[str, ResolvedProduct] = {}
     for code, product in config.products.items():
         s = settings.get(code, {})
@@ -87,6 +91,12 @@ async def resolve_products(config: Config, db: Database) -> dict[str, ResolvedPr
         elif product.delivery == "likesystem_2k" and not likesystem_configured:
             service_ready = False
             service_issue = "Like System não configurado (usuário/senha)"
+        elif product.delivery == "autolike2220" and not likesystem_configured:
+            service_ready = False
+            service_issue = "Like System não configurado (usuário/senha)"
+        elif product.delivery == "autolike2220" and not reserva_configured:
+            service_ready = False
+            service_issue = "Primeira etapa do 2220 não configurada"
         elif product.delivery == "passe" and not passe_configured:
             service_ready = False
             service_issue = "API do Passe não configurada"

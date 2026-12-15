@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 router = Router(name="store")
 
 
-AUTOLIKE_CODES = {"autolike220", "autolike500"}
+AUTOLIKE_CODES = {"autolike220", "autolike500", "autolike2220"}
 
 # Toque duplo no checkout não cria dois pedidos/cobranças.
 import asyncio as _asyncio
@@ -172,7 +172,14 @@ async def _show_autolike_category(
         await edit_screen(query, texts.OUT_OF_STOCK, back_home())
         return
 
-    if code == "autolike220":
+    if code == "autolike2220":
+        title = "<b>AUTO LIKE 2220</b>"
+        rate = "<b>2.220 likes por dia</b>"
+        provider_text = (
+            "Envio diário automático às <b>13:01</b> (horário de Brasília). "
+            "Acompanhe cada envio, com antes e depois, em <b>Meus envios</b>."
+        )
+    elif code == "autolike220":
         title = "<b>AUTO LIKE 220</b>"
         rate = "<b>220 likes por dia</b>"
         provider_text = "Envio diário automático às <b>04:10</b>."
@@ -218,7 +225,9 @@ async def _show_dynamic_confirmation(
     total = _money(unit_price * Decimal(days))
     balance = _from_cents(await db.get_balance_cents(user_id))
 
-    if code == "autolike220":
+    if code == "autolike2220":
+        daily = "2.220 likes/dia às 13:01"
+    elif code == "autolike220":
         daily = "220 likes/dia"
     else:
         daily = "aprox. 500–1.000 likes/dia"
@@ -370,6 +379,15 @@ async def shop_auto500(query: CallbackQuery, db: Database, config: Config) -> No
         await _show_autolike_category(query, db, config, "autolike500")
     except Exception as exc:  # noqa: BLE001
         await _customer_callback_error(query, "auto500", exc)
+
+
+@router.callback_query(F.data == "shop:auto2220")
+async def shop_auto2220(query: CallbackQuery, db: Database, config: Config) -> None:
+    await _ack(query)
+    try:
+        await _show_autolike_category(query, db, config, "autolike2220")
+    except Exception as exc:  # noqa: BLE001
+        await _customer_callback_error(query, "auto2220", exc)
 
 
 @router.callback_query(F.data.startswith("days:"))
@@ -1225,6 +1243,30 @@ async def _checkout_balance_locked(
     amount, description, game_id, days, metadata = details
     cents = _to_cents(amount)
 
+    balance_cents = await db.get_balance_cents(query.from_user.id)
+    if balance_cents < cents:
+        falta = _from_cents(cents - balance_cents)
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+        await edit_screen(
+            query,
+            "<b>Saldo insuficiente</b>\n\n"
+            f"Total: <b>R$ {format_price(amount)}</b>\n"
+            f"Seu saldo: <b>R$ {format_price(_from_cents(balance_cents))}</b>\n"
+            f"Faltam: <b>R$ {format_price(falta)}</b>\n\n"
+            "Adicione saldo via Pix ou pague o plano direto no Pix.",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=f"Adicionar R$ {format_price(falta)} via Pix",
+                    callback_data="shop:balance",
+                )],
+                [InlineKeyboardButton(
+                    text="Voltar ao menu", callback_data="menu:home",
+                )],
+            ]),
+        )
+        return
+
     order_id = await db.create_order(
         user_id=query.from_user.id,
         product_code=code,
@@ -1242,8 +1284,12 @@ async def _checkout_balance_locked(
     )
     if not ok:
         await db.update_order_status(order_id, "failed")
+        falta = _from_cents(max(0, cents - remaining))
         await query.message.answer(
-            f"Saldo insuficiente. Você tem R$ {format_price(_from_cents(remaining))}."
+            "<b>Saldo insuficiente</b>\n\n"
+            f"Seu saldo: <b>R$ {format_price(_from_cents(remaining))}</b>\n"
+            f"Faltam: <b>R$ {format_price(falta)}</b>. "
+            "Use <b>Adicionar saldo</b> no menu para completar via Pix."
         )
         return
 

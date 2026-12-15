@@ -6,6 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ForceReply, Message
@@ -15,7 +16,17 @@ from app.config import Config
 from app.database import Database
 from app.i18n import LANGUAGE_FIRST, t, user_lang, welcome_text
 from app.outgoing import set_current_language
-from app.keyboards.inline import back_home, cancel_only, language_menu, main_menu, products_menu
+from app.keyboards.inline import (
+    account_menu,
+    autolike_menu,
+    back_home,
+    back_to,
+    cancel_only,
+    checkout_menu,
+    language_menu,
+    main_menu,
+    products_menu,
+)
 from app.states import PurchaseFlow
 from app.ui import edit_screen, send_menu
 from app.utils import format_price, payment_method_label
@@ -46,7 +57,7 @@ async def _menu_media(db: Database, config: Config) -> str:
 async def _customer_welcome(
     db: Database, config: Config, user_id: int, lang: str, name: str = ""
 ) -> str:
-    return await welcome_text(db, config.shop_name, user_id, lang, name)
+    return await welcome_text(db, "Aurora System", user_id, lang, name)
 
 
 def _is_admin(user_id: int, config: Config) -> bool:
@@ -192,24 +203,23 @@ async def cb_products(query: CallbackQuery, db: Database, config: Config) -> Non
     except Exception:
         pass
     lang = await user_lang(db, query.from_user)
-    prices: dict[str, float] = {}
-    try:
-        from app.catalog import price_for_user, resolve_products
-
-        resolved = await resolve_products(config, db)
-        for code in (
-            "autolike220", "autolike500", "likes2k", "passe",
-            "bot_rental", "reseller_access",
-        ):
-            rp = resolved.get(code)
-            if rp:
-                price, _, _ = await price_for_user(db, rp, query.from_user.id)
-                prices[code] = float(price)
-    except Exception:  # noqa: BLE001
-        prices = {}
+    prices = await _resolve_prices(
+        db,
+        config,
+        query.from_user.id,
+        (
+            "autolike220",
+            "autolike500",
+            "autolike2220",
+            "likes2k",
+            "passe",
+            "bot_rental",
+            "reseller_access",
+        ),
+    )
     balance = await db.get_balance_cents(query.from_user.id)
-    text = t(lang, "products_title") + (
-        f"\n\nSeu saldo: <b>R$ {format_price(balance / 100)}</b>"
+    text = t(lang, "products_title") + "\n\n" + t(
+        lang, "balance", balance=format_price(balance / 100)
     )
     await edit_screen(query, text, products_menu(lang, prices))
 
@@ -411,8 +421,20 @@ async def cb_passe_entry(
             balance = await db.get_balance_cents(query.from_user.id)
             price_line = (
                 f"Valor: <b>R$ {format_price(price)}</b>\n"
-                f"Seu saldo: <b>R$ {format_price(balance / 100)}</b>\n\n"
+                f"Seu saldo: <b>R$ {format_price(balance / 100)}</b>\n"
             )
+            missing_cents = int(round(float(price) * 100)) - int(balance)
+            if missing_cents > 0:
+                lang = await user_lang(db, query.from_user)
+                price_line += (
+                    t(
+                        lang,
+                        "missing_balance",
+                        amount=format_price(missing_cents / 100),
+                    )
+                    + "\n"
+                )
+            price_line += "\n"
         await state.set_state(PurchaseFlow.waiting_id)
         await state.update_data(product_code="passe")
         await edit_screen(
@@ -560,18 +582,18 @@ async def cb_orders(query: CallbackQuery, db: Database, config: Config) -> None:
         await query.answer()
     except Exception:
         pass
-    orders = await db.recent_orders(limit=100)
-    mine = [o for o in orders if o["user_id"] == query.from_user.id][:10]
+    lang = await user_lang(db, query.from_user)
+    orders_by_user = getattr(db, "orders_by_user", None)
+    if callable(orders_by_user):
+        mine = list(await orders_by_user(query.from_user.id, limit=10) or [])
+    else:
+        orders = await db.recent_orders(limit=100)
+        mine = [o for o in orders if o["user_id"] == query.from_user.id][:10]
     if not mine:
-        text = (
-            "<b>MEUS PEDIDOS</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "Você ainda não tem pedidos.\n\n"
-            "Toque em <b>Comprar</b> no menu para fazer o primeiro."
-        )
+        text = t(lang, "orders_empty")
     else:
         lines = [
-            "<b>MEUS PEDIDOS</b>",
+            t(lang, "orders_title"),
             "━━━━━━━━━━━━━━━━━━━━",
             "Seus últimos pedidos, do mais recente:",
             "",
@@ -609,7 +631,7 @@ async def cb_orders(query: CallbackQuery, db: Database, config: Config) -> None:
             "e informe o número (#)."
         )
         text = "\n".join(lines).rstrip()
-    await edit_screen(query, text, back_home())
+    await edit_screen(query, text, back_home(lang))
 
 
 @router.callback_query(F.data == "cancel")
@@ -633,3 +655,690 @@ async def cb_cancel(
 async def cmd_cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(texts.CANCELLED)
+
+
+# ---------------------------------------------------------------------------
+# Auto Like (hub), Minha conta, Meus envios e confirmação do 2220
+# ---------------------------------------------------------------------------
+BR_TZ = ZoneInfo("America/Sao_Paulo")
+MY_SENDS_PAGE_SIZE = 8
+SEND_HISTORY_PAGE_SIZE = 7
+
+
+async def _resolve_prices(
+    db: Database, config: Config, user_id: int, codes: tuple[str, ...]
+) -> dict[str, float]:
+    """Preço por item com fallback isolado: um item falhar não apaga os outros."""
+    prices: dict[str, float] = {}
+    try:
+        from app.catalog import price_for_user, resolve_products
+
+        resolved = await resolve_products(config, db)
+    except Exception:  # noqa: BLE001
+        return prices
+    for code in codes:
+        try:
+            rp = resolved.get(code)
+            if not rp:
+                continue
+            price, _, _ = await price_for_user(db, rp, user_id)
+            if price is not None and float(price) > 0:
+                prices[code] = float(price)
+        except Exception:  # noqa: BLE001
+            continue
+    return prices
+
+
+def _field(row, *names, default=None):
+    for name in names:
+        if isinstance(row, dict):
+            value = row.get(name)
+        else:
+            value = getattr(row, name, None)
+        if value is not None and value != "":
+            return value
+    return default
+
+
+def _as_int(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(str(value).strip().replace(".", "").replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def autolike_plan_label(sub) -> str:
+    """Nome do plano a partir de provider/product_code (220, 500 ou 2220)."""
+    raw = str(
+        _field(sub, "provider", "product_code", "plan", "delivery", default="")
+    ).lower()
+    if "2220" in raw:
+        return "Auto Like 2220"
+    if "220" in raw or "autosystem" in raw:
+        return "Auto Like 220"
+    if "500" in raw or "ffhub" in raw:
+        return "Auto Like 500"
+    return "Auto Like"
+
+
+def _fmt_ts(value) -> str:
+    ts = _as_int(value)
+    if not ts:
+        return "—"
+    return datetime.fromtimestamp(ts, BR_TZ).strftime("%d/%m/%Y às %H:%M")
+
+
+def _fmt_num(value) -> str:
+    number = _as_int(value)
+    if number is None:
+        return "—"
+    return f"{number:,}".replace(",", ".")
+
+
+def _status_label(sub, lang: str) -> str:
+    status = str(_field(sub, "status", default="active") or "active").lower()
+    key = {
+        "active": "status_active",
+        "completed": "status_completed",
+        "cancelled": "status_cancelled",
+        "canceled": "status_cancelled",
+    }.get(status)
+    return t(lang, key) if key else status
+
+
+def _sub_days(sub) -> tuple[int, int, int]:
+    done = _as_int(_field(sub, "sends_done", "days_done", "done")) or 0
+    total = _as_int(_field(sub, "days_total", "total_days", "days")) or 0
+    return done, total, max(0, total - done)
+
+
+def format_my_sends(subs, lang: str = "pt", page: int = 0):
+    """Tela Meus envios: assinaturas por ID, paginada. Nunca quebra vazia."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    subs = list(subs or [])
+    if not subs:
+        markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=t(lang, "btn_autolike"), callback_data="menu:autolike"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text=t(lang, "btn_home"), callback_data="nav:v2:home"
+                    )
+                ],
+            ]
+        )
+        return t(lang, "my_sends_empty"), markup
+
+    pages = max(1, (len(subs) + MY_SENDS_PAGE_SIZE - 1) // MY_SENDS_PAGE_SIZE)
+    page = max(0, min(int(page or 0), pages - 1))
+    chunk = subs[page * MY_SENDS_PAGE_SIZE : (page + 1) * MY_SENDS_PAGE_SIZE]
+
+    lines = [t(lang, "my_sends_title"), ""]
+    rows = []
+    for sub in chunk:
+        plan = autolike_plan_label(sub)
+        nick = str(_field(sub, "nickname", "nick", default="") or "").strip()
+        game_id = str(_field(sub, "game_id", "uid", default="") or "")
+        done, total, left = _sub_days(sub)
+        lines.append(f"<b>{plan}</b>" + (f" · {html.escape(nick)}" if nick else ""))
+        lines.append(f"ID: <code>{html.escape(game_id)}</code>")
+        lines.append(
+            f"{t(lang, 'lbl_days_done')}: <b>{done}/{total}</b> "
+            f"({left} {t(lang, 'lbl_days_left')})"
+        )
+        lines.append(
+            f"{t(lang, 'lbl_next_send')}: "
+            f"<b>{_fmt_ts(_field(sub, 'next_send_at', 'next_send'))}</b>"
+        )
+        lines.append(f"{t(lang, 'lbl_status')}: <b>{_status_label(sub, lang)}</b>")
+        lines.append("")
+        short = plan.replace("Auto Like ", "")
+        label = f"{short} · {game_id}" + (f" · {nick[:18]}" if nick else "")
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=f"menu:send:{_field(sub, 'id', default=0)}:0",
+                )
+            ]
+        )
+    if pages > 1:
+        lines.append(t(lang, "page_line", page=page + 1, pages=pages))
+        nav = []
+        if page > 0:
+            nav.append(
+                InlineKeyboardButton(
+                    text=t(lang, "btn_prev"),
+                    callback_data=f"menu:my_sends:{page - 1}",
+                )
+            )
+        if page < pages - 1:
+            nav.append(
+                InlineKeyboardButton(
+                    text=t(lang, "btn_next"),
+                    callback_data=f"menu:my_sends:{page + 1}",
+                )
+            )
+        if nav:
+            rows.append(nav)
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=t(lang, "btn_autolike"), callback_data="menu:autolike"
+            ),
+            InlineKeyboardButton(text=t(lang, "btn_home"), callback_data="nav:v2:home"),
+        ]
+    )
+    return "\n".join(lines).rstrip(), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _stage_values(row) -> tuple[int | None, int | None]:
+    """Primeira/segunda etapa do 2220: colunas próprias ou JSON do raw_result."""
+    stage1 = _as_int(
+        _field(
+            row,
+            "stage1_sent",
+            "first_stage_sent",
+            "etapa1_sent",
+            "primeira_etapa",
+            "reserva_sent",
+        )
+    )
+    stage2 = _as_int(
+        _field(
+            row,
+            "stage2_sent",
+            "second_stage_sent",
+            "etapa2_sent",
+            "segunda_etapa",
+            "big_sent",
+        )
+    )
+    if stage1 is not None and stage2 is not None:
+        return stage1, stage2
+    raw = _field(row, "raw_result", "raw", "detail")
+    data = None
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, str) and raw.strip().startswith("{"):
+        try:
+            import json as _json
+
+            data = _json.loads(raw)
+        except (TypeError, ValueError):
+            data = None
+    if isinstance(data, dict):
+        if stage1 is None:
+            stage1 = _as_int(
+                _field(
+                    data,
+                    "stage1_sent",
+                    "first_stage_sent",
+                    "etapa1",
+                    "primeira_etapa",
+                    "reserva_sent",
+                    "reserva",
+                )
+            )
+        if stage2 is None:
+            stage2 = _as_int(
+                _field(
+                    data,
+                    "stage2_sent",
+                    "second_stage_sent",
+                    "etapa2",
+                    "segunda_etapa",
+                    "big_sent",
+                    "likes_2k",
+                )
+            )
+    return stage1, stage2
+
+
+def format_send_detail(sub, history, lang: str = "pt", page: int = 0):
+    """Detalhe de um plano: resumo + histórico por dia paginado.
+
+    Recibo sempre pelo delta medido (antes/depois) quando houver contador;
+    no 2220 mostra antes/primeira etapa/segunda etapa/total/depois.
+    """
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from app.services.likes import measured_delta
+
+    plan = autolike_plan_label(sub)
+    nick = str(_field(sub, "nickname", "nick", default="") or "").strip()
+    game_id = str(_field(sub, "game_id", "uid", default="") or "")
+    done, total, left = _sub_days(sub)
+    lines = [
+        f"<b>{plan.upper()}</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
+    if nick:
+        lines.append(f"{t(lang, 'lbl_nick')}: <b>{html.escape(nick)}</b>")
+    lines.append(f"ID: <code>{html.escape(game_id)}</code>")
+    lines.append(
+        f"{t(lang, 'lbl_days_done')}: <b>{done}/{total}</b> "
+        f"({left} {t(lang, 'lbl_days_left')})"
+    )
+    lines.append(
+        f"{t(lang, 'lbl_next_send')}: "
+        f"<b>{_fmt_ts(_field(sub, 'next_send_at', 'next_send'))}</b>"
+    )
+    lines.append(f"{t(lang, 'lbl_status')}: <b>{_status_label(sub, lang)}</b>")
+    lines.append("")
+
+    history = list(history or [])
+    pages = max(
+        1, (len(history) + SEND_HISTORY_PAGE_SIZE - 1) // SEND_HISTORY_PAGE_SIZE
+    )
+    page = max(0, min(int(page or 0), pages - 1))
+    if not history:
+        lines.append(t(lang, "history_empty"))
+    else:
+        chunk = history[
+            page * SEND_HISTORY_PAGE_SIZE : (page + 1) * SEND_HISTORY_PAGE_SIZE
+        ]
+        for row in chunk:
+            when = _field(row, "sent_at", "created_at", "date")
+            when_text = (
+                _fmt_ts(when) if _as_int(when) else str(when or "—")
+            )
+            before = _as_int(_field(row, "likes_before", "before"))
+            after = _as_int(_field(row, "likes_after", "after"))
+            delta = measured_delta(before, after)
+            lines.append(f"<b>{html.escape(when_text)}</b>")
+            if "2220" in plan:
+                stage1, stage2 = _stage_values(row)
+                total_sent = delta
+                if total_sent is None:
+                    total_sent = _as_int(
+                        _field(row, "total_sent", "likes_sent", "sent")
+                    )
+                if total_sent is None and stage1 is not None and stage2 is not None:
+                    total_sent = stage1 + stage2
+                lines.append(f"{t(lang, 'lbl_before')}: <b>{_fmt_num(before)}</b>")
+                lines.append(f"{t(lang, 'lbl_stage1')}: <b>+{_fmt_num(stage1)}</b>")
+                lines.append(f"{t(lang, 'lbl_stage2')}: <b>+{_fmt_num(stage2)}</b>")
+                lines.append(f"{t(lang, 'lbl_total')}: <b>+{_fmt_num(total_sent)}</b>")
+                lines.append(f"{t(lang, 'lbl_after')}: <b>{_fmt_num(after)}</b>")
+            else:
+                sent = delta
+                if sent is None:
+                    sent = _as_int(_field(row, "likes_sent", "sent", "total_sent"))
+                lines.append(f"{t(lang, 'lbl_before')}: <b>{_fmt_num(before)}</b>")
+                lines.append(f"{t(lang, 'lbl_sent')}: <b>+{_fmt_num(sent)}</b>")
+                lines.append(f"{t(lang, 'lbl_after')}: <b>{_fmt_num(after)}</b>")
+            lines.append("")
+        if pages > 1:
+            lines.append(t(lang, "page_line", page=page + 1, pages=pages))
+
+    sub_id = _field(sub, "id", default=0)
+    rows = []
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                InlineKeyboardButton(
+                    text=t(lang, "btn_prev"),
+                    callback_data=f"menu:send:{sub_id}:{page - 1}",
+                )
+            )
+        if page < pages - 1:
+            nav.append(
+                InlineKeyboardButton(
+                    text=t(lang, "btn_next"),
+                    callback_data=f"menu:send:{sub_id}:{page + 1}",
+                )
+            )
+        if nav:
+            rows.append(nav)
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=t(lang, "btn_back_plain"), callback_data="menu:my_sends"
+            ),
+            InlineKeyboardButton(text=t(lang, "btn_home"), callback_data="nav:v2:home"),
+        ]
+    )
+    return "\n".join(lines).rstrip(), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _fetch_my_subs(db: Database, user_id: int) -> list:
+    """Assinaturas do usuário (220/500/2220), com fallback gracioso."""
+    subs: list = []
+    seen = set()
+    fetchers = []
+    main = getattr(db, "autolike_subscriptions_for", None)
+    if callable(main):
+        fetchers.append(lambda: main(user_id=user_id, limit=100))
+    extra = getattr(db, "autolike2220_subscriptions_for", None)
+    if callable(extra):
+        fetchers.append(lambda: extra(user_id=user_id, limit=100))
+    for fetch in fetchers:
+        try:
+            rows = await fetch()
+        except Exception:  # noqa: BLE001
+            continue
+        for row in rows or []:
+            key = (
+                _field(row, "id"),
+                str(_field(row, "provider", default="")),
+                str(_field(row, "game_id", default="")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            subs.append(row)
+    subs.sort(
+        key=lambda s: (
+            0 if str(_field(s, "status", default="active")).lower() == "active" else 1,
+            _as_int(_field(s, "next_send_at")) or 0,
+            -(_as_int(_field(s, "id")) or 0),
+        )
+    )
+    # Nick vem do histórico quando a assinatura não traz.
+    for sub in subs[:24]:
+        if isinstance(sub, dict) and not sub.get("nickname"):
+            try:
+                history = await _fetch_history(db, sub, limit=1)
+            except Exception:  # noqa: BLE001
+                history = []
+            if history:
+                nick = _field(history[0], "nickname", "nick")
+                if nick:
+                    sub["nickname"] = nick
+    return subs
+
+
+async def _fetch_history(db: Database, sub, limit: int = 200) -> list:
+    sub_id = _as_int(_field(sub, "id"))
+    if not sub_id:
+        return []
+    fetchers = []
+    if "2220" in autolike_plan_label(sub):
+        extra = getattr(db, "autolike2220_history", None)
+        if callable(extra):
+            fetchers.append(extra)
+    main = getattr(db, "autolike_history", None)
+    if callable(main):
+        fetchers.append(main)
+    for fetch in fetchers:
+        try:
+            rows = await fetch(sub_id, limit=limit)
+        except TypeError:
+            try:
+                rows = await fetch(sub_id)
+            except Exception:  # noqa: BLE001
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        if rows:
+            return list(rows)
+    return []
+
+
+async def _show_my_sends(query: CallbackQuery, db: Database, page: int = 0) -> None:
+    lang = await user_lang(db, query.from_user)
+    subs = await _fetch_my_subs(db, query.from_user.id)
+    text, markup = format_my_sends(subs, lang, page)
+    await edit_screen(query, text, markup)
+
+
+@router.callback_query(F.data == "menu:autolike")
+async def cb_autolike_hub(query: CallbackQuery, db: Database, config: Config) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    lang = await user_lang(db, query.from_user)
+    prices = await _resolve_prices(
+        db,
+        config,
+        query.from_user.id,
+        ("autolike220", "autolike500", "autolike2220"),
+    )
+    balance = await db.get_balance_cents(query.from_user.id)
+    text = t(lang, "autolike_title") + "\n\n" + t(
+        lang, "balance", balance=format_price(balance / 100)
+    )
+    await edit_screen(query, text, autolike_menu(lang, prices))
+
+
+@router.callback_query(F.data == "menu:account")
+async def cb_account(query: CallbackQuery, db: Database) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    lang = await user_lang(db, query.from_user)
+    balance = await db.get_balance_cents(query.from_user.id)
+    reseller = await db.is_reseller(query.from_user.id)
+    text = t(
+        lang,
+        "account_title",
+        balance=format_price(balance / 100),
+        reseller=t(lang, "reseller_on") if reseller else t(lang, "reseller_off"),
+        telegram_id=query.from_user.id,
+    )
+    await edit_screen(query, text, account_menu(lang))
+
+
+@router.message(Command("conta", "minhaconta"), F.chat.type == "private")
+async def cmd_account(message: Message, db: Database) -> None:
+    if not message.from_user:
+        return
+    lang = await user_lang(db, message.from_user)
+    balance = await db.get_balance_cents(message.from_user.id)
+    reseller = await db.is_reseller(message.from_user.id)
+    text = t(
+        lang,
+        "account_title",
+        balance=format_price(balance / 100),
+        reseller=t(lang, "reseller_on") if reseller else t(lang, "reseller_off"),
+        telegram_id=message.from_user.id,
+    )
+    await message.answer(text, reply_markup=account_menu(lang))
+
+
+@router.callback_query(F.data == "menu:my_sends")
+async def cb_my_sends(query: CallbackQuery, db: Database) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    await _show_my_sends(query, db, 0)
+
+
+@router.callback_query(F.data.regexp(r"^menu:my_sends:(\d+)$"))
+async def cb_my_sends_page(query: CallbackQuery, db: Database) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    page = int((query.data or "").rsplit(":", 1)[1])
+    await _show_my_sends(query, db, page)
+
+
+@router.callback_query(F.data.regexp(r"^menu:send:(\d+):(\d+)$"))
+async def cb_send_detail(query: CallbackQuery, db: Database) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    parts = (query.data or "").split(":")
+    sub_id, page = int(parts[2]), int(parts[3])
+    lang = await user_lang(db, query.from_user)
+    subs = await _fetch_my_subs(db, query.from_user.id)
+    sub = next((s for s in subs if _as_int(_field(s, "id")) == sub_id), None)
+    if sub is None:
+        # Só enxerga os próprios envios.
+        text, markup = format_my_sends(subs, lang, 0)
+        await edit_screen(query, text, markup)
+        return
+    history = await _fetch_history(db, sub, limit=200)
+    text, markup = format_send_detail(sub, history, lang, page)
+    await edit_screen(query, text, markup)
+
+
+@router.message(Command("meusenvios"), F.chat.type == "private")
+async def cmd_my_sends(message: Message, db: Database) -> None:
+    if not message.from_user:
+        return
+    lang = await user_lang(db, message.from_user)
+    subs = await _fetch_my_subs(db, message.from_user.id)
+    text, markup = format_my_sends(subs, lang, 0)
+    await message.answer(text, reply_markup=markup)
+
+
+# ---------------------------------------------------------------------------
+# Auto Like 2220: confirmação antes de cobrar (preço do catálogo/config).
+# O checkout em si (paypix/paybal:autolike2220:<dias>) é o fluxo existente.
+# ---------------------------------------------------------------------------
+async def _show_2220_confirmation(target, db: Database, config: Config, days: int) -> None:
+    from decimal import Decimal
+
+    user = target.from_user
+    lang = await user_lang(db, user)
+    unavailable_markup = back_to("menu:autolike", lang=lang, with_home=True)
+    try:
+        from app.catalog import price_for_user, resolve_product
+
+        rp = await resolve_product(config, db, "autolike2220")
+    except Exception:  # noqa: BLE001
+        rp = None
+    # Sem produto, sem credencial (service_ready) ou sem preço: indisponível
+    # e nada é cobrado.
+    if (
+        not rp
+        or not getattr(rp, "service_ready", True)
+        or getattr(rp, "stock", -1) == 0
+    ):
+        text = t(lang, "auto2220_unavailable")
+        if isinstance(target, CallbackQuery):
+            await edit_screen(target, text, unavailable_markup)
+        else:
+            await target.answer(text, reply_markup=unavailable_markup)
+        return
+    try:
+        unit_price, _, _ = await price_for_user(db, rp, user.id)
+    except Exception:  # noqa: BLE001
+        unit_price = Decimal("0")
+    if unit_price is None or Decimal(str(unit_price)) <= 0:
+        text = t(lang, "auto2220_unavailable")
+        if isinstance(target, CallbackQuery):
+            await edit_screen(target, text, unavailable_markup)
+        else:
+            await target.answer(text, reply_markup=unavailable_markup)
+        return
+
+    unit = Decimal(str(unit_price)).quantize(Decimal("0.01"))
+    total = (unit * Decimal(days)).quantize(Decimal("0.01"))
+    balance_cents = await db.get_balance_cents(user.id)
+    balance = (Decimal(balance_cents) / Decimal(100)).quantize(Decimal("0.01"))
+    missing = total - balance
+    text = (
+        t(lang, "confirm_title")
+        + "\n━━━━━━━━━━━━━━━━━━━━\n"
+        + t(
+            lang,
+            "confirm_2220_body",
+            days=days,
+            unit=format_price(unit),
+            total=format_price(total),
+            balance=format_price(balance),
+        )
+    )
+    if missing > 0:
+        text += "\n\n" + t(lang, "missing_balance", amount=format_price(missing))
+    text += "\n\n" + t(lang, "region_br_only")
+    markup = checkout_menu(
+        "autolike2220",
+        ref_value=str(days),
+        allow_balance=True,
+        back_callback="shop:auto2220",
+        lang=lang,
+        add_balance=missing > 0,
+    )
+    if isinstance(target, CallbackQuery):
+        await edit_screen(target, text, markup)
+    else:
+        await target.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data.regexp(r"^days:autolike2220:(\d+)$"))
+async def cb_2220_days(query: CallbackQuery, db: Database, config: Config) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    days = int((query.data or "").rsplit(":", 1)[1])
+    if not 1 <= days <= 90:
+        lang = await user_lang(db, query.from_user)
+        await query.answer(t(lang, "invalid_days"), show_alert=True)
+        return
+    await _show_2220_confirmation(query, db, config, days)
+
+
+@router.callback_query(F.data == "dayscustom:autolike2220")
+async def cb_2220_custom_days(query: CallbackQuery, state: FSMContext, db: Database) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    lang = await user_lang(db, query.from_user)
+    await db.set_customer_pending_input(
+        query.from_user.id, "autolike2220_days", "autolike2220", ttl_seconds=600
+    )
+    await state.clear()
+    await query.message.answer(
+        t(lang, "choose_period_title") + "\n\nREF: A2220DAYS",
+        reply_markup=ForceReply(
+            selective=True,
+            input_field_placeholder="Ex.: 33",
+        ),
+    )
+
+
+@router.message(
+    F.chat.type == "private",
+    F.text.regexp(r"^\s*(?:[1-9]|[1-8][0-9]|90)\s*$"),
+)
+async def msg_2220_custom_days(
+    message: Message, state: FSMContext, db: Database, config: Config
+) -> None:
+    if not message.from_user:
+        raise SkipHandler
+    pending = await db.get_customer_pending_input(message.from_user.id)
+    if not pending or pending.get("action") != "autolike2220_days":
+        # Não é a resposta do período do 2220: outros fluxos tratam o número.
+        raise SkipHandler
+    days = int((message.text or "").strip())
+    await db.clear_customer_pending_input(message.from_user.id)
+    await state.clear()
+    await _show_2220_confirmation(message, db, config, days)
+
+
+@router.message(F.reply_to_message.text.regexp(r"REF:\s*A2220DAYS"))
+async def msg_2220_custom_days_reply(
+    message: Message, state: FSMContext, db: Database, config: Config
+) -> None:
+    if not message.from_user:
+        return
+    lang = await user_lang(db, message.from_user)
+    try:
+        days = int((message.text or "").strip())
+    except ValueError:
+        await message.reply(t(lang, "invalid_days"))
+        return
+    if not 1 <= days <= 90:
+        await message.reply(t(lang, "invalid_days"))
+        return
+    await db.clear_customer_pending_input(message.from_user.id)
+    await state.clear()
+    await _show_2220_confirmation(message, db, config, days)

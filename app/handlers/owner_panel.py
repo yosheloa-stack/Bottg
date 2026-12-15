@@ -70,7 +70,7 @@ KEYS: dict[str, tuple[str, str, str, bool]] = {
     "autosystem": ("AUTOSYSTEM_API_KEY", "Chave Auto Like 220", "Chave usada nos envios diários do Auto Like 220.", False),
     "passe": ("PASSE_API_KEY", "Chave Passe de Elite", "Chave de entrega do Passe de Elite.", False),
     "mp": ("MERCADOPAGO_ACCESS_TOKEN", "Token Pix (Mercado Pago)", "Access Token que gera os Pix e confirma pagamentos.", False),
-    "bottg": ("BOTTG_SERVICE_KEY", "Chave Loja de produtos", "Chave de serviço da Loja de produtos (diamantes e itens). Sem ela, a loja não carrega.", False),
+    "bottg": ("BOTTG_SERVICE_KEY", "Chave Loja de produtos", "Chave de serviço da Loja de produtos e da primeira etapa do Auto Like 2220. Sem ela, a loja não carrega e o 2220 fica indisponível.", False),
     "kasane_url": ("KASANE_URL", "URL Loja de produtos", "Endereço da Loja de produtos. Normalmente não precisa mexer.", True),
     "hublike_url": ("HUBLIKE_URL", "URL Hublike", "Endereço da Hublike API usada pelo /like quando liberada.", True),
     "hublike_key": ("HUBLIKE_KEY", "Chave Hublike", "Chave da Hublike API.", False),
@@ -100,12 +100,33 @@ async def _deny(query: CallbackQuery) -> None:
 
 
 def _mask(value: str) -> str:
-    value = (value or "").strip()
-    if not value:
-        return "não definida"
-    if len(value) <= 8:
-        return "definida (curta)"
-    return f"{value[:4]}…{value[-4:]}"
+    # Nunca mostra pedaço do segredo: só se está definida.
+    return "definida" if (value or "").strip() else "não definida"
+
+
+# setting -> atributo do Config vindo do ambiente do servidor. Chave que só
+# existe na env aparecia como "não definida" no painel (mentira): agora o
+# painel mostra definida + origem, sem mostrar valor nenhum.
+_ENV_ORIGEM = {
+    "LS_USUARIO": "ls_usuario",
+    "LS_SENHA": "ls_senha",
+    "FFHUB_API_KEY": "ffhub_api_key",
+    "AUTOSYSTEM_API_KEY": "autosystem_api_key",
+    "PASSE_API_KEY": "passe_api_key",
+    "MERCADOPAGO_ACCESS_TOKEN": "mp_access_token",
+    "BOTTG_SERVICE_KEY": "bottg_service_key",
+    "KASANE_URL": "kasane_url",
+    "LIKES_API_KEY": "likes_api_key",
+}
+
+
+def _origem_chave(config: Config, saved: dict, setting: str) -> str:
+    if (saved.get(setting) or "").strip():
+        return "definida (painel)"
+    attr = _ENV_ORIGEM.get(setting)
+    if attr and str(getattr(config, attr, "") or "").strip():
+        return "definida (servidor)"
+    return "não definida"
 
 
 def _parse_price(raw: str) -> Decimal | None:
@@ -438,8 +459,7 @@ async def cb_chaves(query: CallbackQuery, config: Config, db: Database) -> None:
     saved = await db.all_owner_settings()
     rows = []
     for alias, (setting, label, _help, _is_url) in KEYS.items():
-        defined = bool((saved.get(setting) or "").strip())
-        rows.append([_btn(f"{label} — {'definida' if defined else 'não definida'}"[:60], f"own:key:{alias}")])
+        rows.append([_btn(f"{label} — {_origem_chave(config, saved, setting)}"[:60], f"own:key:{alias}")])
     rows.append(_back())
     await edit_screen(
         query,
@@ -461,13 +481,13 @@ async def cb_key(query: CallbackQuery, config: Config, db: Database) -> None:
     if alias not in KEYS:
         return
     setting, label, help_text, _is_url = KEYS[alias]
-    current = await db.get_owner_setting(setting) or ""
+    saved = await db.all_owner_settings()
     await edit_screen(
         query,
         f"<b>{label}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"{help_text}\n\n"
-        f"Valor atual: <b>{_mask(current)}</b>",
+        f"Estado: <b>{_origem_chave(config, saved, setting)}</b>",
         _kb([
             [_btn("Enviar novo valor", f"own:ask:key:{alias}")],
             _back("own:chaves"),

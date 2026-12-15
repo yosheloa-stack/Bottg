@@ -135,7 +135,7 @@ class AutoSystemLikesApi:
             return LikesApiResult(ok=False, status=0, data={}, error=str(exc))
 
     async def send_like(
-        self, uid: str, quantity: int | None = None
+        self, uid: str, quantity: int | None = None, region: str | None = None
     ) -> LikesApiResult:
         """Envia likes com tolerância a respostas cortadas pelo provedor.
 
@@ -143,13 +143,13 @@ class AutoSystemLikesApi:
         tem cooldown por ID, uma segunda chamada não duplica o envio: se ela
         responder "aguardando", o primeiro envio provavelmente foi entregue.
         """
-        first = await self._send_like_once(uid, quantity)
+        first = await self._send_like_once(uid, quantity, region)
         if not first.data.get("truncated"):
             return first
 
         logger.warning("Auto System /v1/like truncado para uid=%s; tentando de novo", uid)
         await asyncio.sleep(3)
-        second = await self._send_like_once(uid, quantity)
+        second = await self._send_like_once(uid, quantity, region)
         if second.status == 409:
             second.data["delivery_unknown"] = True
             second.data["probably_sent"] = True
@@ -161,7 +161,7 @@ class AutoSystemLikesApi:
         return second
 
     async def _send_like_once(
-        self, uid: str, quantity: int | None = None
+        self, uid: str, quantity: int | None = None, region: str | None = None
     ) -> LikesApiResult:
         if not self.enabled:
             return LikesApiResult(
@@ -180,7 +180,7 @@ class AutoSystemLikesApi:
         }
         params = {
             "uid": uid,
-            "region": self._region,
+            "region": (region or self._region or "BR").upper(),
             "qtd": amount,
         }
 
@@ -221,7 +221,7 @@ class AutoSystemLikesApi:
                         "libera_em_segundos": payload.get("libera_em_segundos"),
                         "tempo_restante": payload.get("tempo_restante"),
                         "provider": "autosystem",
-                        "region": self._region,
+                        "region": (region or self._region or "BR").upper(),
                         "target": amount,
                     }
 

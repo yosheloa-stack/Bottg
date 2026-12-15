@@ -51,10 +51,12 @@ def test_menu_principal_por_intencao():
     labels = [b.text for b in buttons(main_menu(False, "pt"))]
     assert labels == [
         "Comprar",
-        "Meu saldo",
-        "Resgatar Gift Card",
+        "Auto Like",
+        "Meus envios",
+        "Adicionar saldo",
+        "Minha conta",
         "Meus pedidos",
-        "Ajuda e suporte",
+        "Suporte",
         "Idioma",
     ]
 
@@ -332,7 +334,7 @@ def test_painel_chave_mascarada_e_aplicada(tmp_path):
     ))
     text = message.answers[-1][0]
     assert "chave-secreta-123456789" not in text
-    assert "chav…6789" in text
+    assert "chav" not in text and "6789" not in text  # nenhum pedaço do segredo
     assert message.deleted is True
     assert api._senha == "chave-secreta-123456789"
     assert asyncio.run(db.get_owner_setting("LS_SENHA")) == "chave-secreta-123456789"

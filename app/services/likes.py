@@ -1,7 +1,7 @@
 """Cliente exclusivo da Likes Painel API.
 
 Contrato da API:
-- GET /api/like?uid=<ID>&quantity=<1-200>
+- GET /api/like?uid=<ID>&quantity=<1-220>
 - GET /api/quota
 - Header obrigatório: X-API-Key
 """
@@ -36,6 +36,23 @@ class LikesApiResult:
     error: str | None = None
 
 
+# Quantidade prometida e enviada pelo /like e pelo Auto Like 220.
+LIKE_QUANTITY = 220
+
+
+def measured_delta(before: Any, after: Any) -> int | None:
+    """Likes realmente entregues: só o delta medido do contador.
+
+    Retorna None quando não há antes/depois confiáveis. Nunca usa o
+    valor reportado/confirmado pela API como substituto da medição.
+    """
+    before_int = _counter_int(before)
+    after_int = _counter_int(after)
+    if before_int is None or after_int is None or after_int < before_int:
+        return None
+    return after_int - before_int
+
+
 def _counter_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -46,14 +63,13 @@ def _counter_int(value: Any) -> int | None:
 
 
 class LikesApi:
-    def __init__(self, base_url: str, api_key: str, quantity: int = 200) -> None:
+    def __init__(self, base_url: str, api_key: str, quantity: int = LIKE_QUANTITY) -> None:
         base = base_url.rstrip("/")
         if base == "http://likespainel.squareweb.app":
             base = "https://likespainel.squareweb.app"
         self._base = base
         self._key = api_key.strip()
-        # A Likes Painel aceita no máximo 200 por chamada.
-        self._quantity = max(1, min(int(quantity), 200))
+        self._quantity = max(1, min(int(quantity), LIKE_QUANTITY))
 
     async def _get(
         self, path: str, params: dict[str, Any] | None = None
@@ -132,9 +148,9 @@ class LikesApi:
     async def send_like(
         self, uid: str, quantity: int | None = None
     ) -> LikesApiResult:
-        """Envia até 200 e normaliza a quantidade REAL pelo contador."""
+        """Envia 220 e normaliza a quantidade REAL pelo contador medido."""
         requested = self._quantity if quantity is None else int(quantity)
-        requested = max(1, min(requested, 200))
+        requested = max(1, min(requested, LIKE_QUANTITY))
 
         quota = await self.quota()
         if not quota.ok:
@@ -152,7 +168,7 @@ class LikesApi:
         try:
             per_request_int = int(per_request_limit)
         except (TypeError, ValueError):
-            per_request_int = 200
+            per_request_int = LIKE_QUANTITY
 
         if remaining_int <= 0:
             return LikesApiResult(
@@ -162,10 +178,11 @@ class LikesApi:
                 error="Limite diário atingido.",
             )
 
-        # O contrato público aceita até 200. Não reduzimos silenciosamente o
-        # pedido para um per_request_limit antigo retornado pelo /api/quota.
-        # Se a key realmente não aceitar 200, a /api/like devolve o erro real.
-        amount = min(requested, remaining_int, 200)
+        # Não reduzimos silenciosamente o pedido para um
+        # per_request_limit antigo retornado pelo /api/quota: o /like
+        # promete 220, então pede 220 e a /api/like devolve o erro real
+        # se a key não aceitar.
+        amount = min(requested, remaining_int, LIKE_QUANTITY)
         if amount <= 0:
             return LikesApiResult(
                 ok=False,
@@ -194,21 +211,17 @@ class LikesApi:
 
             before = _counter_int(result.data.get("likes_before"))
             after = _counter_int(result.data.get("likes_after"))
-            confirmed = _counter_int(result.data.get("likes_confirmed"))
             reported = _counter_int(result.data.get("likes_sent"))
 
-            # Fonte da verdade: contador antes/depois.
-            if before is not None and after is not None and after >= before:
-                real_sent = after - before
-            elif confirmed is not None:
-                real_sent = max(0, confirmed)
-            elif reported is not None:
-                real_sent = max(0, reported)
-            else:
-                real_sent = 0
+            # Fonte da verdade: só o delta medido do contador antes/depois.
+            # Reportado/confirmado nunca infla o recibo; sem contador,
+            # o enviado é 0 e "measured" sinaliza a falta de medição.
+            delta = measured_delta(before, after)
+            real_sent = delta if delta is not None else 0
 
             result.data["likes_sent"] = real_sent
             result.data["likes_confirmed"] = real_sent
+            result.data["measured"] = delta is not None
 
             logger.info(
                 "Likes API confirmado | uid=%s antes=%s depois=%s real=%s reportado=%s",

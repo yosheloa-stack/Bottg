@@ -15,12 +15,24 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.config import Config
 from app.database import Database
 from app.keyboards.inline import add_group_button
 from app.owner_auth import resolve_owner_id
+from app.services.payments.mercadopago import (
+    insufficient_balance_text,
+    missing_amount_cents,
+    pix_caption,
+)
+
+__all__ = [
+    "router",
+    "insufficient_balance_keyboard",
+    "insufficient_balance_message",
+    "pix_caption",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +159,64 @@ async def _notify(bot: Bot, user_id: int, text: str, **kwargs) -> None:
         pass
 
 
+# ---------- saldo insuficiente / PIX do faltante ----------
+
+def insufficient_balance_keyboard(pix_callback_data: str) -> InlineKeyboardMarkup:
+    """Botão que gera PIX só do valor faltante.
+
+    ``pix_callback_data`` é definido pela loja (store.py/coordenador),
+    ex.: ``paypixmissing:<order_id>`` — o handler deve gerar a recarga
+    exatamente de ``missing_amount_cents(saldo, preço)`` recalculado no
+    servidor, nunca de valor vindo do cliente.
+    """
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Gerar PIX do valor que falta",
+                    callback_data=pix_callback_data,
+                )
+            ]
+        ]
+    )
+
+
+def insufficient_balance_message(
+    balance_cents: int, price_cents: int, pix_callback_data: str
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """(texto com quanto falta, teclado) para compra com saldo curto."""
+    text = insufficient_balance_text(balance_cents, price_cents)
+    if missing_amount_cents(balance_cents, price_cents) <= 0:
+        return text, None
+    return text, insufficient_balance_keyboard(pix_callback_data)
+
+
+async def _already_recorded_manual(
+    db: Database, kind: str, target: int, cents: int, days: int, note: str | None
+) -> bool:
+    """Guarda anti-duplicação do /pagou em crash entregar->registrar.
+
+    Só dedupe se o banco tiver ``find_manual_payment`` (coordenador:
+    ver relatório) E houver observação idêntica — repetir o mesmo valor
+    sem observação pode ser pagamento legítimo novo. Sem suporte no
+    banco, comportamento atual é mantido.
+    """
+    if not note:
+        return False
+    finder = getattr(db, "find_manual_payment", None)
+    if finder is None:
+        return False
+    try:
+        found = await finder(
+            kind=kind, user_id=int(target), amount_cents=int(cents),
+            days=int(days), note=note,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Falha ao checar pagamento manual duplicado")
+        return False
+    return bool(found)
+
+
 PAGOU_HELP = (
     "<b>REGISTRAR PAGAMENTO</b>\n"
     "━━━━━━━━━━━━━━━━━━━━\n"
@@ -226,6 +296,13 @@ async def cmd_pagou(
         await message.answer("Valor inválido. Ex.: <code>15</code> ou <code>15,90</code>.")
         return
     note = " ".join(rest[2:]).strip() or None
+
+    if await _already_recorded_manual(db, kind, target, cents, days, note):
+        await message.answer(
+            "Esse pagamento já estava registrado (mesmo cliente, valor, "
+            "dias e observação). Nada foi ativado de novo."
+        )
+        return
 
     if kind in {"vip", "vip2"}:
         expires_at = await db.extend_vip_access(kind, target, days, owner_id)

@@ -24,6 +24,7 @@ from app.keyboards.inline import main_menu
 from app.owner_auth import group_has_owner_admin, resolve_owner_id
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
+from app.services.likes import LIKE_QUANTITY, measured_delta
 from app.utils import clean_game_id
 
 router = Router(name="likes")
@@ -110,7 +111,12 @@ async def _do_send_like(
         )
         return
 
-    result = await autosystem_likes_api.send_like(game_id)
+    import inspect as _inspect
+
+    _send_kwargs = {"quantity": LIKE_QUANTITY}
+    if "region" in _inspect.signature(autosystem_likes_api.send_like).parameters:
+        _send_kwargs["region"] = "BR"
+    result = await autosystem_likes_api.send_like(game_id, **_send_kwargs)
     data = result.data if isinstance(result.data, dict) else {}
     error = (result.error or "").strip()
 
@@ -122,17 +128,10 @@ async def _do_send_like(
 
         before_int = _to_counter_int(before)
         after_int = _to_counter_int(after)
-        confirmed_int = _to_counter_int(data.get("likes_confirmed"))
-        reported_int = _to_counter_int(data.get("likes_sent"))
-
-        if before_int is not None and after_int is not None and after_int >= before_int:
-            sent_int = after_int - before_int
-        elif confirmed_int is not None:
-            sent_int = max(0, confirmed_int)
-        elif reported_int is not None:
-            sent_int = max(0, reported_int)
-        else:
-            sent_int = 0
+        # Recibo só com o delta medido do contador. Sem antes/depois,
+        # nada é dado como entregue (reportado/confirmado não conta).
+        delta = measured_delta(before_int, after_int)
+        sent_int = delta if delta is not None else 0
 
         if use_cooldown:
             if sent_int > 0:
@@ -150,13 +149,22 @@ async def _do_send_like(
         )
 
         if sent_int <= 0:
-            # Nenhum like entrou: não é sucesso. O limite do comando já foi
+            # Nenhum like medido: não é sucesso. O limite do comando já foi
             # liberado acima, então o usuário pode tentar outro ID.
+            if delta is None:
+                detail = (
+                    "O envio não foi confirmado pelo contador de likes. "
+                    "Confira o perfil em alguns minutos antes de tentar de novo."
+                )
+            else:
+                detail = (
+                    "Este ID já atingiu o limite de likes que pode receber "
+                    "hoje. Tente novamente amanhã."
+                )
             await status_msg.edit_text(
                 "<b>Nenhum like foi entregue</b>\n"
                 f"ID: <code>{html.escape(str(game_id))}</code>\n\n"
-                "Este ID já atingiu o limite de likes que pode receber hoje. "
-                "Tente novamente amanhã.",
+                f"{detail}",
                 reply_markup=await _add_group_markup(message.bot),
             )
             return
@@ -654,9 +662,10 @@ async def cmd_like2(
 
         parsed_like = parse_like_delivery(data)
         nick = parsed_like["nickname"]
-        sent = parsed_like["sent"]
         before = parsed_like["before"]
         after = parsed_like["after"]
+        delta = measured_delta(before, after)
+        sent = delta if delta is not None else None
         sent_display = sent if sent is not None else "—"
         elapsed = time.perf_counter() - started_at
 
