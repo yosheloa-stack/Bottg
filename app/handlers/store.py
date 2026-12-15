@@ -315,14 +315,11 @@ async def _create_pix_order(
 
     await db.set_order_payment(order_id, charge.payment_id)
 
-    caption = (
-        "<b>PIX GERADO</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"{description}\n"
-        f"Valor: <b>R$ {format_price(amount)}</b>\n\n"
-        "Toque em <b>Copiar código PIX</b> para copiar o pagamento.\n"
-        "Depois de pagar, toque em <b>Já paguei / verificar</b>.\n\n"
-        "<i>Aguardando pagamento...</i>"
+    from app.services.payments.mercadopago import pix_caption
+
+    caption = pix_caption(
+        description, amount, charge.qr_code,
+        getattr(charge, "expires_at", 0), order_id=order_id,
     )
     kb = payment_pending(charge.payment_id, charge.qr_code)
 
@@ -921,14 +918,11 @@ async def _balance_amount_response(
 
     await db.set_order_payment(order_id, charge.payment_id)
 
-    caption = (
-        "<b>RECARGA DE SALDO</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"Pedido: <code>#{order_id}</code>\n"
-        f"Valor: <b>R$ {format_price(amount)}</b>\n\n"
-        "Toque em <b>Copiar código PIX</b> para copiar o pagamento.\n"
-        "Depois de pagar, toque em <b>Já paguei / verificar</b>.\n\n"
-        "<i>Aguardando pagamento...</i>"
+    from app.services.payments.mercadopago import pix_caption
+
+    caption = pix_caption(
+        "RECARGA DE SALDO", amount, charge.qr_code,
+        getattr(charge, "expires_at", 0), order_id=order_id,
     )
     kb = payment_pending(charge.payment_id, charge.qr_code)
 
@@ -1398,14 +1392,26 @@ async def cb_check(
         await query.message.answer("Este pedido já foi entregue!")
         return
 
-    status = await gateway.get_status(payment_id)
-    if status == PaymentStatus.APPROVED:
-        await delivery.fulfill_order(order["id"])
-    elif status in (PaymentStatus.PENDING, PaymentStatus.UNKNOWN):
+    # Núcleo único: reconsulta no MP e confere valor/moeda/referência
+    # antes de entregar (igual webhook e polling).
+    from app.webhook import handle_payment_update
+
+    config = getattr(delivery, "config", None)
+    outcome = await handle_payment_update(
+        db, gateway, delivery, order, payment_id, config=config
+    )
+    if outcome in {"delivered", "already"}:
+        return
+    if outcome == "pending":
         await query.message.answer(
             "Pagamento ainda não identificado. Aguarde alguns segundos e tente de novo."
         )
+    elif outcome == "mismatch":
+        await query.message.answer(
+            "Pagamento encontrado, mas com valor divergente. "
+            "A equipe foi avisada e vai conferir manualmente."
+        )
     else:
         await query.message.answer(
-            f"Pagamento {status.value}. Gere um novo pedido se necessário."
+            "Pagamento não confirmado. Gere um novo pedido se necessário."
         )

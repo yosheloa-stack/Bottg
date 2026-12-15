@@ -596,6 +596,19 @@ async def cmd_setkey(
     if not key or not value:
         await message.reply("Tipo de chave inválido.")
         return
+    if key == "MERCADOPAGO_ACCESS_TOKEN":
+        # Token MP nunca em texto puro no SQLite: só env na Square.
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await message.reply(
+            "<b>Token do Mercado Pago não é salvo no banco.</b>\n\n"
+            "Defina <code>MERCADOPAGO_ACCESS_TOKEN</code> nas variáveis de "
+            "ambiente do app na Square Cloud e reinicie. Depois apague o "
+            "valor antigo do painel e rotacione o token."
+        )
+        return
 
     await db.set_owner_setting(key, value)
     if key == "FFHUB_API_KEY":

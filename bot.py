@@ -49,7 +49,7 @@ from app.services.passe import PasseApi
 from app.services.support_ai import SquareCloudAI
 from app.support_agent import SupportAgent
 from app.services.payments import MercadoPagoGateway, PaymentStatus
-from app.webhook import build_webhook_app, start_webhook_server
+from app.webhook import PendingPaymentPoller, build_webhook_app, start_webhook_server
 from app.binance_pay import watch_binance_payments
 
 logging.basicConfig(
@@ -74,123 +74,12 @@ async def watch_pending_payments(
     db: Database,
     gateway: MercadoPagoGateway,
     delivery: DeliveryService,
+    config=None,
 ) -> None:
-    """Confirma PIX pendentes automaticamente e entrega pedidos pagos."""
-    next_check: dict[int, float] = {}
-    offset = 0
-    while True:
-        try:
-            # Rodízio: com >100 pendentes, os de trás também são consultados.
-            orders = await db.pending_orders(limit=100, offset=offset)
-            offset = offset + 100 if len(orders) == 100 else 0
-            # Pendente sem payment_id (Pix nunca gerado) expira em 24h.
-            try:
-                for stale in await db.orders_with_status("pending", limit=200):
-                    if stale.get("payment_id"):
-                        continue
-                    if time.time() - int(stale.get("created_at") or 0) > PENDING_MAX_AGE:
-                        await db.update_order_status(int(stale["id"]), "expired")
-            except Exception:  # noqa: BLE001
-                logger.exception("Falha ao expirar pendentes sem payment_id")
-            now = time.time()
-            pending_ids = {int(o["id"]) for o in orders}
-            for order_id in list(next_check):
-                if order_id not in pending_ids:
-                    del next_check[order_id]
-
-            for order in orders:
-                if gateway.rate_limited:
-                    break
-                order_id = int(order["id"])
-                payment_id = order.get("payment_id")
-                if not payment_id:
-                    continue
-
-                age = now - int(order.get("created_at") or now)
-                if age > PENDING_MAX_AGE:
-                    logger.info(
-                        "PIX do pedido %s sem pagamento há mais de 24h; marcado como expirado",
-                        order_id,
-                    )
-                    await db.update_order_status(order_id, "expired")
-                    continue
-
-                if next_check.get(order_id, 0) > now:
-                    continue
-                next_check[order_id] = now + (
-                    PENDING_POLL_FAST_INTERVAL
-                    if age < PENDING_POLL_FAST_WINDOW
-                    else PENDING_POLL_SLOW_INTERVAL
-                )
-
-                try:
-                    status = await gateway.get_status(str(payment_id))
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Falha ao consultar PIX Mercado Pago do pedido %s", order_id
-                    )
-                    continue
-                finally:
-                    await asyncio.sleep(PENDING_CALL_SPACING)
-
-                if status == PaymentStatus.APPROVED:
-                    logger.info(
-                        "PIX Mercado Pago confirmado automaticamente | pedido=%s | txid=%s",
-                        order_id,
-                        payment_id,
-                    )
-                    await delivery.fulfill_order(order_id)
-                elif status in (
-                    PaymentStatus.EXPIRED,
-                    PaymentStatus.CANCELLED,
-                    PaymentStatus.REJECTED,
-                ):
-                    await db.update_order_status(order_id, "expired")
-        except Exception:  # noqa: BLE001
-            logger.exception("Erro no monitor automático de pagamentos Mercado Pago")
-
-        await asyncio.sleep(8)
-
-
-async def notify_autolike_no_delivery(
-    bot: Bot,
-    sub: dict,
-    *,
-    nickname: str,
-    next_at: int,
-) -> None:
-    """Avisa (de forma formal) que o envio de hoje não entregou likes."""
-    when = datetime.fromtimestamp(int(next_at), BRAZIL_TZ)
-    done = int(sub.get("sends_done") or 0)
-    total = int(sub.get("days_total") or 0)
-    text = (
-        "<b>Auto Like: envio de hoje não realizado</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"Nick: <b>{html.escape(nickname or 'Jogador')}</b>\n"
-        f"ID: <code>{html.escape(str(sub['game_id']))}</code>\n\n"
-        "Este ID já atingiu o limite de likes que pode receber hoje, por isso "
-        "nenhum like foi entregue nesta tentativa.\n\n"
-        f"Esta entrega <b>não foi descontada</b> do seu plano "
-        f"(<b>{done}/{total}</b> entregas realizadas).\n"
-        f"Nova tentativa automática: <b>{when.strftime('%d/%m/%Y')} às "
-        f"{when.strftime('%H:%M')}</b>."
-    )
-    try:
-        await bot.send_message(int(sub["user_id"]), text)
-    except Exception:  # noqa: BLE001
-        logger.exception("Falha ao avisar envio sem likes sub=%s", sub.get("id"))
-
-    notify_chat_id = sub.get("notify_chat_id")
-    if notify_chat_id is not None:
-        kwargs = {}
-        if sub.get("notify_thread_id") is not None:
-            kwargs["message_thread_id"] = int(sub["notify_thread_id"])
-        try:
-            await bot.send_message(int(notify_chat_id), text, **kwargs)
-        except Exception:  # noqa: BLE001
-            logger.exception(
-                "Falha ao avisar grupo sobre envio sem likes sub=%s", sub.get("id")
-            )
+    """Confirma PIX pendentes: rodízio sem fome, expira em 30 min + carência,
+    confere valor/moeda/referência e alerta refund/chargeback."""
+    poller = PendingPaymentPoller(db, gateway, delivery, config=config)
+    await poller.run()
 
 
 async def notify_autolike_failure(
@@ -905,6 +794,8 @@ async def main() -> None:
             config.payment_notification_url if config.webhook_public_url else ""
         ),
         webhook_secret=config.mp_webhook_secret,
+        # URL não-vazia agora é sempre explícita (default removido do config)
+        notification_url_trusted=bool(config.webhook_public_url),
         token_source=(
             "database"
             if owner_settings.get("MERCADOPAGO_ACCESS_TOKEN")
@@ -1007,7 +898,7 @@ async def main() -> None:
     )
 
     payment_task = asyncio.create_task(
-        watch_pending_payments(db, gateway, delivery),
+        watch_pending_payments(db, gateway, delivery, config),
         name="mercadopago-payment-watcher",
     )
 

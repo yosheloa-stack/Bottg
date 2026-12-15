@@ -2096,11 +2096,36 @@ class Database:
             return []
         for row in rows:
             row["nickname"] = row.get("nick")
+            row["stage1_sent"] = row.get("reserva_entrou")
+            row["stage2_sent"] = row.get("scarpe_entrou")
+            row["raw_result"] = (
+                '{"primeira_etapa": %s, "segunda_etapa": %s}'
+                % (row.get("reserva_entrou") or "null",
+                   row.get("scarpe_entrou") or "null")
+            )
             row["likes_before"] = row.get("reserva_antes")
             row["likes_after"] = row.get("scarpe_depois") or row.get("reserva_depois")
             row["likes_sent"] = row.get("total_entrou") or 0
             row["sent_at"] = row.get("concluido_em") or row.get("atualizado_em")
         return rows
+
+    async def extend_autolike_subscription(
+        self, subscription_id: int, days: int
+    ) -> dict[str, Any] | None:
+        """Soma dias numa assinatura existente (ativação manual do dono)."""
+        now = int(time.time())
+        cur = await self.db.execute(
+            "UPDATE ffhub_autolike_subscriptions "
+            "SET days_total = days_total + ?, status = 'active', updated_at = ? "
+            "WHERE id = ?",
+            (max(1, int(days)), now, int(subscription_id)),
+        )
+        await self.db.commit()
+        if not cur.rowcount:
+            return None
+        return await self.get_autolike_subscription(int(subscription_id))
+
+    add_autolike_days = extend_autolike_subscription
 
     async def due_autolike2220(self, limit: int = 50) -> list[dict[str, Any]]:
         now = int(time.time())
