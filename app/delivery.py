@@ -20,6 +20,7 @@ from app.config import Config
 from app.database import Database
 from app.keyboards.inline import add_group_button, back_home
 from app.api_orders import TOKEN_DELIVERIES, ApiOrders
+from app.ob56 import AVISO_OB56, eh_entrega_like, likes_desligados
 from app.services.autolike import AutoLikeApi
 from app.services.ffhub_shop import FFHubShopApi
 from app.services.passe import PasseApi
@@ -45,6 +46,8 @@ class DeliveryService:
         self.passe = passe
         # Webhook, monitor e botão "Já paguei" podem chamar ao mesmo tempo.
         self._locks: dict[int, asyncio.Lock] = {}
+        # Aviso OB56 uma vez por pedido/processo (webhook+polling repetem).
+        self._ob56_notified: set[int] = set()
         self.api_orders = (
             ApiOrders(bot, db, config, ffhub_shop) if ffhub_shop else None
         )
@@ -102,10 +105,28 @@ class DeliveryService:
             await self._notify_failure(order)
             return False
 
+        # Trava OB56: produto de like não entrega/ativa com a API
+        # desligada. Auto Like pago fica guardado em awaiting_id
+        # (sem enviar, sem descontar dia) e o cliente reenvia o ID
+        # quando religar; VIP/aluguel/legado não ativam para não
+        # queimar dias — pedido continua paid, sem débito novo.
+        # Diamantes/passe/presentes/saldo/revenda não entram aqui.
+        ob56 = likes_desligados() and eh_entrega_like(product.delivery)
+        if ob56 and product.delivery not in {
+            "ffhub_autolike",
+            "ffhub_like_once",
+            "autosystem_autolike",
+            "likesystem_2k",
+            "autolike720",
+            "autolike2220",
+        }:
+            await self._notify_ob56(order)
+            return False
+
         # Anuncia só na primeira confirmação, não a cada nova verificação.
         first_time = order["status"] in {"pending", "paid", "expired"}
         try:
-            if first_time:
+            if first_time and not ob56:
                 await announce_purchase(
                     self.bot,
                     self.db,
@@ -140,7 +161,15 @@ class DeliveryService:
                 return True
             await self.db.update_order_status(order_id, "awaiting_id")
             days = int(order.get("plan_days") or product.days or 0)
-            if product.delivery == "likesystem_2k":
+            if ob56:
+                prompt = (
+                    AVISO_OB56
+                    + "\n\nSeu pagamento está <b>guardado</b> neste pedido "
+                    f"(<code>#{order_id}</code>): nenhum dia foi descontado. "
+                    "Quando o serviço voltar, envie aqui o <b>ID</b> da "
+                    "conta que vai receber os likes para ativar."
+                )
+            elif product.delivery == "likesystem_2k":
                 prompt = (
                     "<b>Pagamento confirmado!</b>\n\n"
                     "Seus <b>2.000 likes</b> estão prontos para envio.\n\n"
@@ -383,6 +412,27 @@ class DeliveryService:
         await self.db.decrement_stock(order["product_code"])
         await self._notify_success(order, product, result.data)
         return True
+
+    async def _notify_ob56(self, order: dict) -> None:
+        """Aviso OB56 ao cliente, uma vez por pedido neste processo."""
+        order_id = int(order["id"])
+        if order_id in self._ob56_notified:
+            return
+        self._ob56_notified.add(order_id)
+        try:
+            await self.bot.send_message(
+                int(order["user_id"]),
+                AVISO_OB56
+                + f"\n\nSeu pedido <code>#{order_id}</code> está guardado "
+                "e nenhum dia foi descontado. Quando o serviço voltar, "
+                "toque em <b>Já paguei / verificar</b> ou fale com o "
+                "suporte informando o número do pedido.",
+                reply_markup=back_home(),
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Falha ao avisar OB56 ao usuário %s", order.get("user_id")
+            )
 
     async def _notify_success(self, order: dict, product, data: dict) -> None:
         # Não repassa mensagens da integração ao cliente.

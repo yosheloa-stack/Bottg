@@ -30,6 +30,7 @@ from decimal import ROUND_UP, Decimal, InvalidOperation
 
 from app.config import Config, Product
 from app.database import Database
+from app.ob56 import eh_entrega_like, likes_desligados
 
 
 # Entregas legadas fora da venda (venda real é a Loja kasane). Pedidos
@@ -166,7 +167,13 @@ async def resolve_products(config: Config, db: Database) -> dict[str, ResolvedPr
         stock = int(s.get("stock", -1)) if s.get("stock") is not None else -1
         service_ready = True
         service_issue = ""
-        if product.delivery == "likesystem_2k":
+        if likes_desligados() and eh_entrega_like(product.delivery):
+            # Trava OB56: like fora de venda até API_RELIGADA=1 +
+            # restart. Preço/estoque do dono ficam intactos; o botão
+            # responde o aviso no middleware (app/ob56.py).
+            service_ready = False
+            service_issue = "API em atualização para OB56 (likes pausados)"
+        elif product.delivery == "likesystem_2k":
             # 2000 Likes avulso removido da venda: nunca vendável de novo.
             # Pedido antigo já pago entrega pelo caminho legado, não por aqui.
             service_ready = False

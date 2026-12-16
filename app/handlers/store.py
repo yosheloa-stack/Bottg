@@ -32,6 +32,7 @@ from app.config import Config
 from app.database import Database
 from app.delivery import DeliveryService
 from app.i18n import user_lang
+from app.ob56 import eh_produto_like, likes_desligados
 from app.keyboards.inline import (
     autolike_days_menu,
     back_home,
@@ -1009,6 +1010,10 @@ async def _checkout_details(
     ffhub_shop: FFHubShopApi | None = None,
 ) -> tuple[Decimal, str, str, int, str] | None:
     """Retorna (valor, descrição, uid, dias, metadata_json)."""
+    if likes_desligados() and eh_produto_like(code):
+        # Trava OB56 (defesa além do middleware): checkout de like
+        # não cria pedido nem debita saldo/Pix/Binance.
+        return None
     if code in REMOVED_CODES:
         return None
     rp = await resolve_product(config, db, code)

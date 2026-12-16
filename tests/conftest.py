@@ -2,6 +2,10 @@
 
 O status da kasane (POST /api/bottg/status) é mockado como tudo
 configurado; testes de indisponibilidade sobrescrevem o fetch.
+
+A trava OB56 (app/ob56.py) nasce religada nos testes
+(API_RELIGADA=1) para a suíte existente testar o comportamento
+normal; tests/test_ob56_likes.py desliga a variável e prova a trava.
 """
 import pytest
 
@@ -20,6 +24,7 @@ def _kasane_status_mock(monkeypatch):
             "produtos": True,
         }
 
+    monkeypatch.setenv("API_RELIGADA", "1")
     monkeypatch.setattr(catalog, "_fetch_kasane_status", _tudo_configurado)
     catalog._status_cache.clear()
     yield

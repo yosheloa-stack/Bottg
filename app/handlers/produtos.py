@@ -30,6 +30,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from app.config import Config
 from app.database import Database
 from app.keyboards.inline import back_home
+from app.ob56 import AVISO_OB56, eh_produto_loja_like, likes_desligados
 from app.produtos_loja import (
     PRODUCT_CODE,
     executar_compra,
@@ -672,6 +673,18 @@ async def cb_confirm(
         product = next(
             (p for p in products if p.ref == data.get("produto_ref")), None
         )
+        if (
+            product
+            and likes_desligados()
+            and eh_produto_loja_like(product.tipo, product.chave, product.nome)
+        ):
+            # Trava OB56: só produto de likes da loja trava (hoje não
+            # existe). Diamantes/passe/presentes seguem vendendo.
+            # Nada debitado, nenhum pedido criado.
+            await _ack(query)
+            await state.clear()
+            await edit_screen(query, AVISO_OB56, _menu_markup())
+            return
         cents = await price_cents_for(db, product, user_id) if product else None
         if not product or not cents:
             await _ack(query)

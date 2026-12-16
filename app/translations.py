@@ -37,6 +37,21 @@ LINES: list[tuple[str, str, str]] = [
     ("Auto Like 500/1000 • {} dias", "Auto Like 500/1000 • {} días", "Auto Like 500/1000 • {} days"),
     ("{} dias", "{} días", "{} days"),
 
+    # ----- Trava OB56 (app/ob56.py) -----
+    ("<b>API em atualização para OB56</b>", "<b>API en actualización para OB56</b>", "<b>API updating for OB56</b>"),
+    ("Os envios de likes estão pausados enquanto a API é atualizada para a nova versão do jogo (OB56).",
+     "Los envíos de likes están pausados mientras la API se actualiza para la nueva versión del juego (OB56).",
+     "Like sends are paused while the API is updated for the new game version (OB56)."),
+    ("Nada foi enviado e <b>nada foi cobrado</b>: nenhum saldo, dia de plano ou cota foi descontado.",
+     "Nada fue enviado y <b>nada fue cobrado</b>: ningún saldo, día de plan o cuota fue descontado.",
+     "Nothing was sent and <b>nothing was charged</b>: no balance, plan day or quota was deducted."),
+    ("Tente novamente quando o serviço voltar. Diamantes, passe e presentes continuam funcionando normalmente.",
+     "Inténtalo de nuevo cuando el servicio vuelva. Diamantes, pase y regalos siguen funcionando normalmente.",
+     "Try again when the service is back. Diamonds, pass and gifts keep working normally."),
+    ("API em atualização para OB56. Nada foi cobrado.",
+     "API en actualización para OB56. Nada fue cobrado.",
+     "API updating for OB56. Nothing was charged."),
+
     # ----- Textos gerais (texts.py) -----
     ("<b>AUTO LIKE 500/1000</b>", "<b>AUTO LIKE 500/1000</b>", "<b>AUTO LIKE 500/1000</b>"),
     ("Receba aproximadamente <b>aproximadamente 500 a 1.000 likes por dia</b> na sua conta do Free Fire.",

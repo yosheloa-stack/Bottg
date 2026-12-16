@@ -19,6 +19,7 @@ from app.api_orders import TOKEN_DELIVERIES, ApiOrders, diamond_status_button
 from app.config import Config
 from app.database import Database
 from app.keyboards.inline import back_home
+from app.ob56 import AVISO_OB56, AVISO_OB56_CURTO, eh_entrega_like, likes_desligados
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import measured_delta
@@ -83,6 +84,18 @@ async def receive_paid_autolike_uid(
         except Exception:  # noqa: BLE001
             if reply:
                 await message.answer(reply, reply_markup=markup)
+        return
+
+    # Trava OB56: ID de pedido de like não ativa nem envia agora.
+    # O pedido continua awaiting_id, sem dia descontado; quando
+    # religar, o cliente reenvia o ID aqui.
+    _produto = config.products.get(order["product_code"])
+    if (
+        likes_desligados()
+        and _produto
+        and eh_entrega_like(_produto.delivery)
+    ):
+        await message.reply(AVISO_OB56, reply_markup=back_home())
         return
 
     uid = clean_game_id(message.text or "")
@@ -233,6 +246,10 @@ async def _activate_autolike(
     Mesmo usuário + mesmo ID + mesmo plano nunca duplica: os dias somam
     na assinatura ativa existente. Região é BR (única entregue hoje).
     """
+    if likes_desligados():
+        # Trava OB56: não cria/soma assinatura nem desconta dia.
+        await message.answer(AVISO_OB56, reply_markup=back_home())
+        return
     region = "BR"
     user_id = int(order["user_id"])
     product = config.products.get(order["product_code"])
@@ -397,6 +414,12 @@ async def choose_autolike_region(
     config: Config,
     autosystem_likes_api: AutoSystemLikesApi,
 ) -> None:
+    if likes_desligados():
+        # Trava OB56: botão Ativar não cria assinatura nem desconta dia.
+        await callback.answer(AVISO_OB56_CURTO, show_alert=True)
+        if callback.message:
+            await callback.message.answer(AVISO_OB56, reply_markup=back_home())
+        return
     try:
         _, raw_order, region = (callback.data or "").split(":", 2)
         order_id = int(raw_order)
@@ -556,6 +579,16 @@ async def deliver_likesystem_2k(
     Aceita também o objeto legado com send_likes/player_info (mocks e
     testes antigos); produção injeta KasaneEtapasApi.
     """
+    if likes_desligados():
+        # Trava OB56: não reivindica o pedido, não envia, não devolve
+        # nem marca análise. Pedido pago/reservado fica guardado.
+        raise Like2kFailure(
+            "ob56",
+            AVISO_OB56
+            + f"\n\nSeu pedido <code>#{int(order['id'])}</code> está "
+            "guardado e nada foi descontado. Quando o serviço voltar, "
+            "toque em <b>Enviar agora</b> de novo.",
+        )
     from decimal import Decimal
 
     from app.utils import format_price
@@ -738,6 +771,11 @@ async def cb_ls2k_now(
     config: Config,
     kasane_etapas,
 ) -> None:
+    if likes_desligados():
+        await cb.answer(AVISO_OB56_CURTO, show_alert=True)
+        if cb.message:
+            await cb.message.answer(AVISO_OB56, reply_markup=back_home())
+        return
     await cb.answer()
     try:
         order_id = int((cb.data or "").split(":")[-1])
@@ -772,6 +810,12 @@ async def cb_ls2k_reserve(
     cb: CallbackQuery,
     db: Database,
 ) -> None:
+    if likes_desligados():
+        # Não reserva: pedido continua paid, guardado para religar.
+        await cb.answer(AVISO_OB56_CURTO, show_alert=True)
+        if cb.message:
+            await cb.message.answer(AVISO_OB56, reply_markup=back_home())
+        return
     await cb.answer()
     try:
         order_id = int((cb.data or "").split(":")[-1])

@@ -33,6 +33,7 @@ from app.database import Database
 from app.database.db import BRAZIL_TZ
 from app.delivery import DeliveryService
 from app.handlers import register_handlers
+from app.ob56 import Ob56LikesMiddleware, likes_desligados
 from app.outgoing import OutgoingTextMiddleware, UserLanguageMiddleware
 from app.services.autolike import AutoLikeApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
@@ -152,6 +153,10 @@ async def watch_ffhub_autolikes(
 ) -> None:
     """Auto Like 500 diário via kasane ffhub500 (~500-1.000 medido)."""
     while True:
+        if likes_desligados():
+            # Trava OB56: rodada não roda, nenhum dia é descontado.
+            await asyncio.sleep(30)
+            continue
         if not ffhub_shop.configured:
             await asyncio.sleep(10)
             continue
@@ -371,6 +376,10 @@ async def watch_autosystem_autolikes(
 ) -> None:
     """Auto Like 220 diário (04:10) via kasane freefirelikes220."""
     while True:
+        if likes_desligados():
+            # Trava OB56: rodada não roda, nenhum dia é descontado.
+            await asyncio.sleep(30)
+            continue
         if not autosystem_likes_api.enabled:
             await asyncio.sleep(10)
             continue
@@ -553,6 +562,11 @@ async def watch_legado_2000_reserved(
     from app.database.db import next_autolike_send_epoch
 
     while True:
+        if likes_desligados():
+            # Trava OB56: 2K reservado fica guardado, sem enviar,
+            # sem devolver e sem avisar em loop.
+            await asyncio.sleep(30)
+            continue
         try:
             orders = await db.reserved_likesystem_orders(limit=50)
             now_ts = int(time.time())
@@ -605,6 +619,11 @@ async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestra
     planos dividem a mesma fila serial (nunca dois envios ao mesmo tempo).
     """
     while True:
+        if likes_desligados():
+            # Trava OB56: rodada 720/2220 não roda, nenhum dia é
+            # descontado e next_send_at não avança.
+            await asyncio.sleep(30)
+            continue
         try:
             fila = []
             for sub in await db.due_autolike2220(limit=50):
@@ -653,8 +672,19 @@ async def watch_autolike2220(bot: Bot, db: Database, orquestrador) -> None:
 
 async def main() -> None:
     config = load_config()
-    logger.info("AURORA_BUILD=BOTTG_SCARPE_LS_PAINEL_2026_12_16")
+    logger.info("AURORA_BUILD=BOTTG_OB56_LIKES_OFF_2026_12_16")
     logger.info("BOTTG_PRODUTOS=kasane-loja-v1")
+    if likes_desligados():
+        logger.warning(
+            "TRAVA OB56 ATIVA: likes pausados desde 2026-12-16 00:00 BRT "
+            "(comando/botão de like responde aviso, sem débito; rodada "
+            "diária parada). Religar: API_RELIGADA=1 + restart."
+        )
+    else:
+        logger.info(
+            "Likes ligados (trava OB56 inativa%s).",
+            "; API_RELIGADA=1" if os.getenv("API_RELIGADA") == "1" else "",
+        )
 
     bot = Bot(
         token=config.bot_token,
@@ -895,6 +925,11 @@ async def main() -> None:
 
     dp = Dispatcher()
     dp.update.outer_middleware(UserLanguageMiddleware(db))
+    # Trava OB56 antes de qualquer handler: comando/botão de like
+    # responde o aviso e não debita saldo/dia/cota nem cria pedido.
+    _ob56_middleware = Ob56LikesMiddleware(db, config)
+    dp.message.outer_middleware(_ob56_middleware)
+    dp.callback_query.outer_middleware(_ob56_middleware)
     # Injeção de dependências nos handlers
     dp["config"] = config
     dp["db"] = db
