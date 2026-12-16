@@ -66,6 +66,12 @@ class Config:
     ffhub_api_key: str
     kasane_url: str
     bottg_service_key: str
+    # Scarpe/Like System (Auto Like 720): opcionais. Preenchidos (env ou
+    # Painel do dono > Chaves e URLs), a etapa Scarpe 500 roda direto no
+    # painel; vazios, cai pra kasane (zero-config).
+    ls_base_url: str
+    ls_usuario: str
+    ls_senha: str
     default_region: str
 
     mp_access_token: str
@@ -338,6 +344,11 @@ def load_config() -> Config:
         ffhub_api_key=_get("FFHUB_API_KEY", ""),
         kasane_url=_get("KASANE_URL", "https://autolikesystem.com.br"),
         bottg_service_key=_get("BOTTG_SERVICE_KEY", ""),
+        ls_base_url=_get(
+            "LS_BASE_URL", "https://likesystem.squareweb.app"
+        ),
+        ls_usuario=_get("LS_USUARIO", ""),
+        ls_senha=_get("LS_SENHA", ""),
         default_region=_get("DEFAULT_REGION", "BR"),
         mp_access_token=_get("MERCADOPAGO_ACCESS_TOKEN", ""),
         mp_webhook_secret=_get("MERCADOPAGO_WEBHOOK_SECRET", ""),

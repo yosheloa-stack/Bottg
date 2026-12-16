@@ -43,6 +43,8 @@ from app.services.kasane_products import KasaneProductsApi
 from app.services.autolike2220 import Orquestrador2220
 from app.services.autolike720 import Orquestrador720
 from app.services.kasane_etapas import Kasane220Api, Kasane500Api, KasaneEtapasApi
+from app.services.likesystem import LikeSystemScarpe
+from app.services.scarpe720 import Scarpe720Api
 from app.services.reserva_kasane import ReservaKasaneApi
 from app.produtos_loja import sweep_interrupted_orders
 from app.services.passe import PasseApi
@@ -651,7 +653,7 @@ async def watch_autolike2220(bot: Bot, db: Database, orquestrador) -> None:
 
 async def main() -> None:
     config = load_config()
-    logger.info("AURORA_BUILD=BOTTG_720_2220_USERBOT_ZERO_CONFIG_2026_12_15")
+    logger.info("AURORA_BUILD=BOTTG_SCARPE_LS_PAINEL_2026_12_16")
     logger.info("BOTTG_PRODUTOS=kasane-loja-v1")
 
     bot = Bot(
@@ -734,11 +736,11 @@ async def main() -> None:
     else:
         logger.warning("Loja de produtos kasane sem BOTTG_SERVICE_KEY: Produtos indisponível.")
 
-    # Auto Like 720/2220: TODAS as etapas pela kasane (2220: Reserva 220
-    # gate -> userbot2000/FFD VIP; 720: Scarpe 500 -> FreeFireLikes 220)
-    # com a service key que o Bottg já tem. Sessão do userbot e
-    # usuário/senha do painel Scarpe ficam na kasane; o Bottg não
-    # precisa de nenhuma credencial local de provedor.
+    # Auto Like 720/2220 via kasane (2220: Reserva 220 gate ->
+    # userbot2000/FFD VIP; 720: Scarpe 500 -> FreeFireLikes 220).
+    # Scarpe: usuário/senha do Like System preenchidos no Painel do
+    # dono > Chaves e URLs mandam (etapa roda direto na conta do
+    # dono); campos vazios = zero-config pela kasane.
     reserva_kasane = ReservaKasaneApi(
         private_setting("KASANE_URL", config.kasane_url),
         private_setting("BOTTG_SERVICE_KEY", config.bottg_service_key),
@@ -749,6 +751,28 @@ async def main() -> None:
     )
     autosystem_likes_api = Kasane220Api(kasane_etapas)
     kasane500_api = Kasane500Api(kasane_etapas)
+
+    def ls_setting(key: str, fallback: str) -> str:
+        # Painel manda, inclusive vazio (dono limpou = volta pra
+        # kasane); env só vale se o painel nunca foi tocado.
+        if key in owner_settings:
+            return (owner_settings.get(key) or "").strip()
+        return (fallback or "").strip()
+
+    scarpe720 = Scarpe720Api(
+        LikeSystemScarpe(
+            config.ls_base_url,
+            ls_setting("LS_USUARIO", config.ls_usuario),
+            ls_setting("LS_SENHA", config.ls_senha),
+        ),
+        kasane_etapas,
+    )
+    logger.info(
+        "Scarpe 720: %s.",
+        "usuário/senha do Like System do painel"
+        if scarpe720.local_configurado
+        else "zero-config via kasane (campos do painel vazios)",
+    )
 
     async def _notify_1301_client(assinatura, texto, resultado) -> None:
         chat_id = assinatura.get("notify_chat_id") or assinatura.get("user_id")
@@ -796,7 +820,7 @@ async def main() -> None:
     )
     autolike720 = Orquestrador720(
         db.db,
-        scarpe_fn=kasane_etapas.scarpe,
+        scarpe_fn=scarpe720.scarpe,
         ffl_fn=kasane_etapas.freefirelikes220,
         notify_client=_notify_1301_client,
         notify_owner=_notify_1301_owner,
@@ -881,6 +905,7 @@ async def main() -> None:
     dp["kasane500_api"] = kasane500_api
     dp["ffhub_shop"] = ffhub_shop
     dp["kasane_etapas"] = kasane_etapas
+    dp["scarpe720"] = scarpe720
     dp["passe"] = passe
     dp["gateway"] = gateway
     dp["delivery"] = delivery

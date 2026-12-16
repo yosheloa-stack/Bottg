@@ -515,14 +515,15 @@ def test_catalogo_720_preco14_disponibilidade_kasane_e_2000_removido(tmp_path):
     # Sem BOTTG_SERVICE_KEY: 720/2220 indisponíveis (não vende).
     assert sem_chave["autolike720"].service_ready is False
     assert sem_chave["autolike2220"].service_ready is False
-    # Com a chave: disponíveis; nenhum LS_USUARIO/LS_SENHA envolvido.
+    # Com a chave: disponíveis mesmo sem LS_USUARIO/LS_SENHA
+    # (campos do painel são opcionais; vazios = Scarpe via kasane).
     assert com_chave["autolike720"].service_ready is True
     assert com_chave["autolike2220"].service_ready is True
     # 2000 avulso: nunca vendável, mesmo com chave.
     assert com_chave["likes2k"].service_ready is False
     assert com_chave["likes2k"].available is False
-    assert not hasattr(config, "ls_usuario")
-    assert not hasattr(config, "ls_senha")
+    assert config.ls_usuario == ""
+    assert config.ls_senha == ""
 
 
 def test_checkout_720_dias_revendedor_e_likes2k_none(tmp_path):

@@ -49,10 +49,10 @@ PAGE_SIZE = 8
 
 # Produtos principais com preço editável pelo painel (código, rótulo, explicação).
 MAIN_PRODUCTS: list[tuple[str, str, str]] = [
-    ("autolike220", "Auto Like 220 (por dia)", "Preço de 1 dia do Auto Like 220. O total do plano é este valor vezes os dias."),
-    ("autolike500", "Auto Like 500 (por dia)", "Preço de 1 dia do Auto Like 500/1000. O total do plano é este valor vezes os dias."),
-    ("autolike720", "Auto Like 720 (por dia)", "Preço de 1 dia do Auto Like 720 (envio às 13:01). O total do plano é este valor vezes os dias."),
-    ("autolike2220", "Auto Like 2220 (por dia)", "Preço de 1 dia do Auto Like 2220 (envio às 13:01). O total do plano é este valor vezes os dias."),
+    ("autolike220", "Auto Like 220 (por dia)", "Preço de 1 dia do Auto Like 220. Fonte: FreeFireLikes via kasane. O total do plano é este valor vezes os dias."),
+    ("autolike500", "Auto Like 500 (por dia)", "Preço de 1 dia do Auto Like 500/1000. Fonte: FFHub via kasane. O total do plano é este valor vezes os dias."),
+    ("autolike720", "Auto Like 720 (por dia)", "Preço de 1 dia do Auto Like 720 (envio às 13:01). Fonte: Scarpe 500 + FreeFireLikes 220. O Scarpe usa o usuário/senha do Like System de Chaves e URLs quando preenchidos; vazios, entrega via kasane. O total do plano é este valor vezes os dias."),
+    ("autolike2220", "Auto Like 2220 (por dia)", "Preço de 1 dia do Auto Like 2220 (envio às 13:01). Fonte: Reserva 220 (gate medido) + userbot FFD 2.000, via kasane. O total do plano é este valor vezes os dias."),
     ("passe", "Passe de Elite (legado)", "Fora da venda local: Passe vende pela Loja de produtos kasane. Preço só de pedidos antigos."),
     ("vip_access", "VIP (30 dias)", "Preço do VIP que libera o /like sem limite semanal."),
     ("reseller_access", "Acesso Revenda", "Preço único para ativar a tabela de revendedor."),
@@ -70,6 +70,8 @@ KEYS: dict[str, tuple[str, str, str, bool]] = {
     "passe": ("PASSE_API_KEY", "Chave Passe (legado)", "Não é mais exigida: Passe vende pela Loja de produtos kasane. Só pedidos antigos.", False),
     "mp": ("MERCADOPAGO_ACCESS_TOKEN", "Token Pix (Mercado Pago)", "Access Token que gera os Pix e confirma pagamentos.", False),
     "bottg": ("BOTTG_SERVICE_KEY", "Chave Loja de produtos", "Chave de serviço da kasane: Loja de produtos e Auto Like 220/500/720/2220. Sem ela, esses produtos ficam indisponíveis.", False),
+    "ls_usuario": ("LS_USUARIO", "Usuário Like System (Scarpe)", "Usuário do painel Like System, da etapa Scarpe 500 do Auto Like 720. Preenchido junto com a senha, o Scarpe roda direto com essa conta; vazio, entrega via kasane. Envie - para limpar e voltar pra kasane.", False),
+    "ls_senha": ("LS_SENHA", "Senha Like System (Scarpe)", "Senha do painel Like System, da etapa Scarpe 500 do Auto Like 720. Nunca aparece na tela nem no log, e sua mensagem é apagada. Envie - para limpar e voltar pra kasane.", False),
     "kasane_url": ("KASANE_URL", "URL Loja de produtos", "Endereço da Loja de produtos. Normalmente não precisa mexer.", True),
     "hublike_url": ("HUBLIKE_URL", "URL Hublike", "Endereço da Hublike API usada pelo /like quando liberada.", True),
     "hublike_key": ("HUBLIKE_KEY", "Chave Hublike", "Chave da Hublike API.", False),
@@ -112,6 +114,8 @@ _ENV_ORIGEM = {
     "PASSE_API_KEY": "passe_api_key",
     "MERCADOPAGO_ACCESS_TOKEN": "mp_access_token",
     "BOTTG_SERVICE_KEY": "bottg_service_key",
+    "LS_USUARIO": "ls_usuario",
+    "LS_SENHA": "ls_senha",
     "KASANE_URL": "kasane_url",
     "LIKES_API_KEY": "likes_api_key",
 }
@@ -120,6 +124,10 @@ _ENV_ORIGEM = {
 def _origem_chave(config: Config, saved: dict, setting: str) -> str:
     if (saved.get(setting) or "").strip():
         return "definida (painel)"
+    if setting in {"LS_USUARIO", "LS_SENHA"} and setting in saved:
+        # Dono limpou no painel: vale o vazio (volta pra kasane),
+        # mesmo se existir valor antigo no servidor.
+        return "não definida"
     attr = _ENV_ORIGEM.get(setting)
     if attr and str(getattr(config, attr, "") or "").strip():
         return "definida (servidor)"
@@ -1037,6 +1045,13 @@ async def _apply_key_live(alias: str, value: str, services: dict) -> None:
         services["hublike_api"].base_url = value
     elif alias == "hublike_key" and services.get("hublike_api"):
         services["hublike_api"].api_key = value
+    elif alias in {"ls_usuario", "ls_senha"} and services.get("scarpe720"):
+        # Scarpe 720 na hora: preenchido usa a conta do dono,
+        # limpo volta pra kasane, sem reiniciar.
+        if alias == "ls_usuario":
+            services["scarpe720"].set_usuario(value)
+        else:
+            services["scarpe720"].set_senha(value)
     elif alias in {"bottg", "kasane_url"}:
         # Loja + etapas 720/2220: todos os clientes kasane na hora.
         for name in ("kasane_produtos", "reserva_kasane", "kasane_etapas"):
@@ -1071,6 +1086,7 @@ async def receive_value(
     ffhub_shop=None,
     reserva_kasane=None,
     kasane_etapas=None,
+    scarpe720=None,
     passe=None,
     gateway=None,
     support_ai=None,
@@ -1087,6 +1103,7 @@ async def receive_value(
         "ffhub_shop": ffhub_shop,
         "reserva_kasane": reserva_kasane,
         "kasane_etapas": kasane_etapas,
+        "scarpe720": scarpe720,
         "passe": passe,
         "gateway": gateway,
         "support_ai": support_ai,
@@ -1189,8 +1206,17 @@ async def receive_value(
             await state.clear()
             return
         setting, label, _help, is_url = KEYS[alias]
-        value = raw.split()[0] if raw else ""
-        if not value or (is_url and not value.startswith(("http://", "https://"))):
+        # Senha do Like System pode ter espaço: vale a mensagem inteira.
+        # "-" limpa o campo (Scarpe volta pra kasane).
+        if alias in {"ls_usuario", "ls_senha"} and raw == "-":
+            value = ""
+        elif alias == "ls_senha":
+            value = raw
+        else:
+            value = raw.split()[0] if raw else ""
+        if alias in {"ls_usuario", "ls_senha"} and raw == "-":
+            pass
+        elif not value or (is_url and not value.startswith(("http://", "https://"))):
             return await retry("Valor inválido." + (" Envie a URL completa, começando com https://" if is_url else ""))
         old = await db.get_owner_setting(setting) or ""
         await db.set_owner_setting(setting, value)

@@ -185,9 +185,27 @@ async def resolve_products(config: Config, db: Database) -> dict[str, ResolvedPr
                     "(BOTTG_SERVICE_KEY faltando)"
                 )
             elif status is not None:
+                etapas = ETAPAS_KASANE_POR_DELIVERY[product.delivery]
+                if product.delivery == "autolike720":
+                    # Scarpe com usuário/senha do Like System no
+                    # painel roda local: kasane sem Scarpe não bloqueia.
+                    ls_usuario = await db.get_owner_setting("LS_USUARIO")
+                    ls_senha = await db.get_owner_setting("LS_SENHA")
+                    local = bool(
+                        (ls_usuario or "").strip()
+                        and (ls_senha or "").strip()
+                    ) or (
+                        ls_usuario is None and ls_senha is None
+                        and bool(getattr(config, "ls_usuario", "").strip())
+                        and bool(getattr(config, "ls_senha", "").strip())
+                    )
+                    if local:
+                        etapas = tuple(
+                            e for e in etapas if e != "scarpe"
+                        )
                 faltando = [
                     ROTULO_ETAPA.get(etapa, etapa)
-                    for etapa in ETAPAS_KASANE_POR_DELIVERY[product.delivery]
+                    for etapa in etapas
                     if status.get(etapa) is False
                 ]
                 if faltando:

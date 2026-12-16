@@ -564,6 +564,7 @@ async def cmd_setkey(
     kasane_produtos=None,
     reserva_kasane=None,
     kasane_etapas=None,
+    scarpe720=None,
 ) -> None:
     if not message.from_user or not _is_admin(message.from_user.id, config):
         return
@@ -584,7 +585,9 @@ async def cmd_setkey(
             "<code>/setkey passe SUA_CHAVE</code>\n"
             "<code>/setkey ia SUA_CHAVE</code>\n"
             "<code>/setkey hublike URL</code>\n"
-            "<code>/setkey hublike_key CHAVE</code>"
+            "<code>/setkey hublike_key CHAVE</code>\n"
+            "<code>/setkey ls_usuario USUARIO_LIKE_SYSTEM</code>\n"
+            "<code>/setkey ls_senha SENHA_LIKE_SYSTEM</code>"
         )
         return
 
@@ -603,11 +606,15 @@ async def cmd_setkey(
         "ai": "SQUARECLOUD_AI_KEY",
         "hublike": "HUBLIKE_URL",
         "hublike_key": "HUBLIKE_KEY",
+        "ls_usuario": "LS_USUARIO",
+        "ls_senha": "LS_SENHA",
     }
     key = mapping.get(alias)
     if not key or not value:
         await message.reply("Tipo de chave inválido.")
         return
+    if key in {"LS_USUARIO", "LS_SENHA"} and value == "-":
+        value = ""  # limpa: Scarpe volta pra kasane
     if key == "MERCADOPAGO_ACCESS_TOKEN":
         # Token MP nunca em texto puro no SQLite: só env na Square.
         try:
@@ -658,6 +665,11 @@ async def cmd_setkey(
         hublike_api.base_url = value
     elif key == "HUBLIKE_KEY":
         hublike_api.api_key = value
+    elif key in {"LS_USUARIO", "LS_SENHA"} and scarpe720 is not None:
+        if key == "LS_USUARIO":
+            scarpe720.set_usuario(value)
+        else:
+            scarpe720.set_senha(value)
 
     try:
         await message.delete()
