@@ -97,7 +97,7 @@ async def _do_send_like(
     *,
     use_cooldown: bool = True,
 ) -> None:
-    """Envia /like exclusivamente pela Auto System."""
+    """Envia /like 220 via kasane freefirelikes220 (Auto Like System)."""
     status_msg = await message.reply("Enviando likes...", reply_markup=await _add_group_markup(message.bot))
     started_at = time.perf_counter()
 
@@ -458,7 +458,7 @@ async def cmd_like2(
     command: CommandObject,
     db: Database,
     config: Config,
-    ffhub_shop: FFHubShopApi,
+    kasane500_api,
     bot: Bot,
 ) -> None:
     """Dono envia direto; clientes recebem os pacotes pagos."""
@@ -516,7 +516,7 @@ async def cmd_like2(
             )
             return
 
-        if not ffhub_shop.configured:
+        if not kasane500_api.configured:
             await message.reply(
                 "<b>LIKE2 temporariamente indisponível.</b>\n\n"
                 "A integração ainda não está configurada.",
@@ -584,7 +584,7 @@ async def cmd_like2(
         )
         try:
             result = await asyncio.wait_for(
-                ffhub_shop.send_paid_likes(game_id),
+                kasane500_api.send_paid_likes(game_id),
                 timeout=60,
             )
         except asyncio.TimeoutError:

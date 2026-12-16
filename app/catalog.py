@@ -1,6 +1,30 @@
-"""Resolução do catálogo efetivo (preço/estoque geridos pelo admin sobre o config)."""
+"""Resolução do catálogo efetivo (preço/estoque geridos pelo admin sobre o config).
+
+Zero-configuração (Yosh 2026-12-15 20:28): nenhum produto nasce
+indisponível por chave local faltando nem por preço/estoque 0.
+
+- Auto Like 220/500/720/2220 entregam via kasane (freefirelikes220,
+  ffhub500, scarpe500+freefirelikes220, reserva220+userbot2000): a
+  única credencial no Bottg é BOTTG_SERVICE_KEY. O status da kasane
+  (POST /api/bottg/status, só booleanos) diz qual etapa está
+  configurada lá; etapa explicitamente não configurada = indisponível
+  sem cobrar, com o motivo exato pro dono. Status desconhecido (rede/
+  kasane antiga sem o endpoint) não bloqueia: o nao_configurado da
+  etapa na hora do envio protege sem cobrar + alerta.
+- Passe/Diamantes/Presentes/Snickers vendem pela Loja kasane
+  (produtos catalogo/executar). Os produtos legados locais (passe,
+  gift, snickers, dima_*, like2_single) saíram da venda: menu aponta
+  pra loja kasane, pedidos antigos preservados.
+- Preço padrão >0 no config; preço definido no banco (>0) nunca é
+  sobrescrito; preço 0 no banco é tratado como não definido e cai no
+  padrão. Estoque ausente = ilimitado (-1); estoque 0 definido pelo
+  dono continua tirando de venda, com motivo no painel.
+- VIP/Alugar/Revenda/saldo não dependem de chave externa.
+"""
 from __future__ import annotations
 
+import hashlib
+import time
 from dataclasses import dataclass
 from decimal import ROUND_UP, Decimal, InvalidOperation
 
@@ -8,13 +32,32 @@ from app.config import Config, Product
 from app.database import Database
 
 
-# Entregas que dependem da chave FFHUB_API_KEY.
-API_PRODUCT_DELIVERIES = {
-    "ffhub_autolike",
-    "ffhub_like_once",
+# Entregas legadas fora da venda (venda real é a Loja kasane). Pedidos
+# antigos já pagos seguem pelos caminhos de entrega existentes.
+LEGACY_OFF_SALE_DELIVERIES = {
+    "passe",
     "api_gift",
     "api_diamonds",
     "api_snickers",
+    "ffhub_like_once",
+}
+# Compat: nome antigo usado em testes/legado.
+API_PRODUCT_DELIVERIES = LEGACY_OFF_SALE_DELIVERIES
+
+# delivery -> etapas kasane exigidas (chaves do /api/bottg/status).
+ETAPAS_KASANE_POR_DELIVERY = {
+    "autosystem_autolike": ("freefirelikes",),
+    "ffhub_autolike": ("ffhub",),
+    "autolike720": ("scarpe", "freefirelikes"),
+    "autolike2220": ("reserva", "userbot"),
+}
+ROTULO_ETAPA = {
+    "reserva": "Reserva 220",
+    "scarpe": "Scarpe 500",
+    "freefirelikes": "FreeFireLikes 220",
+    "userbot": "Userbot 2.000",
+    "ffhub": "FFHub 500",
+    "produtos": "Loja de produtos",
 }
 
 
@@ -40,7 +83,23 @@ class ResolvedProduct:
 
     @property
     def available(self) -> bool:
+        if self.code == "balance_topup":
+            # Recarga é valor livre: preço 0 aqui é desenho, não bloqueio.
+            return self.stock != 0 and self.service_ready
         return self.stock != 0 and self.price > 0 and self.service_ready
+
+    @property
+    def motivo_indisponivel(self) -> str:
+        """Motivo exato pro dono (cliente só vê "indisponível")."""
+        if self.available:
+            return ""
+        if not self.service_ready and self.service_issue:
+            return self.service_issue
+        if self.stock == 0:
+            return "estoque 0 (definido no painel; -1 = ilimitado)"
+        if self.price <= 0 and self.code != "balance_topup":
+            return "preço 0 (defina no painel ou /preco)"
+        return self.service_issue or "indisponível"
 
     @property
     def stock_label(self) -> str:
@@ -51,55 +110,91 @@ class ResolvedProduct:
         return str(self.stock)
 
 
+# Cache do status kasane: resolve_products roda em toda tela; 60s basta
+# pra disponibilidade e não martela a kasane. Chave do cache é hash da
+# service key (o valor nunca vai pra log/cache legível).
+_status_cache: dict[str, tuple[float, dict | None]] = {}
+STATUS_TTL_S = 60.0
+
+
+async def _fetch_kasane_status(base_url: str, service_key: str) -> dict | None:
+    from app.services.kasane_etapas import KasaneEtapasApi
+
+    return await KasaneEtapasApi(base_url, service_key).status()
+
+
+async def kasane_status(
+    config: Config, db: Database
+) -> tuple[bool, dict | None]:
+    """(kasane configurada no Bottg, configurado da kasane ou None)."""
+    service_key = (
+        await db.get_owner_setting("BOTTG_SERVICE_KEY")
+    ) or getattr(config, "bottg_service_key", "")
+    base_url = (await db.get_owner_setting("KASANE_URL")) or getattr(
+        config, "kasane_url", "https://autolikesystem.com.br"
+    )
+    if not (service_key and base_url):
+        return False, None
+    cache_key = hashlib.sha256(
+        f"{base_url}|{service_key}".encode()
+    ).hexdigest()
+    agora = time.monotonic()
+    cached = _status_cache.get(cache_key)
+    if cached and agora - cached[0] < STATUS_TTL_S:
+        return True, cached[1]
+    status = await _fetch_kasane_status(base_url, service_key)
+    _status_cache[cache_key] = (agora, status)
+    return True, status
+
+
 async def resolve_products(config: Config, db: Database) -> dict[str, ResolvedProduct]:
     settings = await db.all_product_settings()
-    ffhub_private_key = await db.get_owner_setting("FFHUB_API_KEY")
-    autosystem_private_key = await db.get_owner_setting("AUTOSYSTEM_API_KEY")
-    passe_private_key = await db.get_owner_setting("PASSE_API_KEY")
-    ls_usuario = await db.get_owner_setting("LS_USUARIO")
-    ls_senha = await db.get_owner_setting("LS_SENHA")
-    ffhub_configured = bool(ffhub_private_key or config.ffhub_api_key)
-    autosystem_configured = bool(
-        autosystem_private_key or config.autosystem_api_key
-    )
-    passe_configured = bool(passe_private_key or config.passe_api_key)
-    likesystem_configured = bool(
-        (ls_usuario or config.ls_usuario) and (ls_senha or config.ls_senha)
-    )
-    # 2220: primeira etapa pela kasane (chave de serviço que o Bottg já tem)
-    # e segunda etapa pelo Like System. Sem qualquer uma, não vende.
-    kasane_service_key = await db.get_owner_setting("BOTTG_SERVICE_KEY")
-    reserva_configured = bool(kasane_service_key or config.bottg_service_key)
+    kasane_configured, status = await kasane_status(config, db)
     resolved: dict[str, ResolvedProduct] = {}
     for code, product in config.products.items():
         s = settings.get(code, {})
         price = product.price
         if s.get("price"):
             try:
-                price = Decimal(str(s["price"]))
+                definido = Decimal(str(s["price"]))
             except (InvalidOperation, ValueError):
-                price = product.price
+                definido = Decimal("0")
+            # Preço que o dono definiu (>0) nunca é sobrescrito; 0 no
+            # banco = não definido, cai no padrão >0 do config.
+            if definido > 0:
+                price = definido
         stock = int(s.get("stock", -1)) if s.get("stock") is not None else -1
         service_ready = True
         service_issue = ""
-        if product.delivery in API_PRODUCT_DELIVERIES and not ffhub_configured:
+        if product.delivery == "likesystem_2k":
+            # 2000 Likes avulso removido da venda: nunca vendável de novo.
+            # Pedido antigo já pago entrega pelo caminho legado, não por aqui.
             service_ready = False
-            service_issue = "API de produtos não configurada (/setkey ffhub)"
-        elif product.delivery == "autosystem_autolike" and not autosystem_configured:
+            service_issue = "Produto removido da venda"
+        elif product.delivery in LEGACY_OFF_SALE_DELIVERIES:
             service_ready = False
-            service_issue = "AutoSystem API não configurada"
-        elif product.delivery == "likesystem_2k" and not likesystem_configured:
-            service_ready = False
-            service_issue = "Like System não configurado (usuário/senha)"
-        elif product.delivery == "autolike2220" and not likesystem_configured:
-            service_ready = False
-            service_issue = "Like System não configurado (usuário/senha)"
-        elif product.delivery == "autolike2220" and not reserva_configured:
-            service_ready = False
-            service_issue = "Primeira etapa do 2220 não configurada"
-        elif product.delivery == "passe" and not passe_configured:
-            service_ready = False
-            service_issue = "API do Passe não configurada"
+            service_issue = (
+                "Legado fora da venda — venda pela Loja de produtos "
+                "(kasane); pedidos antigos preservados"
+            )
+        elif product.delivery in ETAPAS_KASANE_POR_DELIVERY:
+            if not kasane_configured:
+                service_ready = False
+                service_issue = (
+                    "kasane não configurada no Bottg "
+                    "(BOTTG_SERVICE_KEY faltando)"
+                )
+            elif status is not None:
+                faltando = [
+                    ROTULO_ETAPA.get(etapa, etapa)
+                    for etapa in ETAPAS_KASANE_POR_DELIVERY[product.delivery]
+                    if status.get(etapa) is False
+                ]
+                if faltando:
+                    service_ready = False
+                    service_issue = (
+                        "kasane nao_configurado: " + ", ".join(faltando)
+                    )
         resolved[code] = ResolvedProduct(
             product=product,
             price=price,

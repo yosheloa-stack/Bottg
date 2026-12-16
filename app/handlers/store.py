@@ -59,7 +59,15 @@ logger = logging.getLogger(__name__)
 router = Router(name="store")
 
 
-AUTOLIKE_CODES = {"autolike220", "autolike500", "autolike2220"}
+AUTOLIKE_CODES = {"autolike220", "autolike500", "autolike720", "autolike2220"}
+
+# Produto removido da venda: callback antigo responde removido, sem cobrar.
+REMOVED_CODES = {"likes2k"}
+REMOVED_TEXT = (
+    "<b>Este produto foi removido.</b>\n\n"
+    "O envio avulso de 2.000 likes não é mais vendido. Nada foi cobrado.\n"
+    "Veja o <b>Auto Like 720</b> e o <b>Auto Like 2220</b> no menu Comprar."
+)
 
 # Toque duplo no checkout não cria dois pedidos/cobranças.
 import asyncio as _asyncio
@@ -172,7 +180,14 @@ async def _show_autolike_category(
         await edit_screen(query, texts.OUT_OF_STOCK, back_home())
         return
 
-    if code == "autolike2220":
+    if code == "autolike720":
+        title = "<b>AUTO LIKE 720</b>"
+        rate = "<b>720 likes por dia</b>"
+        provider_text = (
+            "Envio diário automático às <b>13:01</b> (horário de Brasília). "
+            "Acompanhe cada envio, com antes e depois, em <b>Meus envios</b>."
+        )
+    elif code == "autolike2220":
         title = "<b>AUTO LIKE 2220</b>"
         rate = "<b>2.220 likes por dia</b>"
         provider_text = (
@@ -225,7 +240,9 @@ async def _show_dynamic_confirmation(
     total = _money(unit_price * Decimal(days))
     balance = _from_cents(await db.get_balance_cents(user_id))
 
-    if code == "autolike2220":
+    if code == "autolike720":
+        daily = "720 likes/dia às 13:01"
+    elif code == "autolike2220":
         daily = "2.220 likes/dia às 13:01"
     elif code == "autolike220":
         daily = "220 likes/dia"
@@ -376,6 +393,15 @@ async def shop_auto500(query: CallbackQuery, db: Database, config: Config) -> No
         await _show_autolike_category(query, db, config, "autolike500")
     except Exception as exc:  # noqa: BLE001
         await _customer_callback_error(query, "auto500", exc)
+
+
+@router.callback_query(F.data == "shop:auto720")
+async def shop_auto720(query: CallbackQuery, db: Database, config: Config) -> None:
+    await _ack(query)
+    try:
+        await _show_autolike_category(query, db, config, "autolike720")
+    except Exception as exc:  # noqa: BLE001
+        await _customer_callback_error(query, "auto720", exc)
 
 
 @router.callback_query(F.data == "shop:auto2220")
@@ -554,65 +580,9 @@ async def shop_likes2k(
     db: Database,
     config: Config,
 ) -> None:
+    """Botão antigo do 2000 Likes avulso: removido, sem cobrar nada."""
     await _ack(query)
-    try:
-        rp = await resolve_product(config, db, "likes2k")
-        if not rp:
-            await query.message.answer("Produto indisponível.")
-            return
-
-        price, is_reseller, discount = await _effective_price(
-            db, rp, query.from_user.id
-        )
-
-        if not rp.service_ready:
-            await edit_screen(
-                query,
-                "<b>2000 Likes temporariamente indisponível.</b>\n\n"
-                "Volte em alguns minutos ou fale com o suporte em "
-                "<b>Ajuda e suporte</b>. Nada foi cobrado.",
-                back_home(),
-            )
-            return
-
-        if price <= 0:
-            await edit_screen(
-                query,
-                "<b>Preço ainda não configurado.</b>\n\n"
-                "Esse serviço será liberado em breve.",
-                back_home(),
-            )
-            return
-
-        if rp.stock == 0:
-            await edit_screen(query, texts.OUT_OF_STOCK, back_home())
-            return
-
-        reseller_line = (
-            f"\nRevendedor: <b>{discount}% de desconto aplicado</b>"
-            if is_reseller and discount > 0
-            else ""
-        )
-
-        balance = _from_cents(await db.get_balance_cents(query.from_user.id))
-        await edit_screen(
-            query,
-            "<b>2000 LIKES</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "Envio de <b>2.000 likes</b> para a sua conta de Free Fire.\n\n"
-            f"Valor: <b>R$ {format_price(price)}</b>"
-            f"{reseller_line}\n"
-            f"Seu saldo: <b>R$ {format_price(balance)}</b>\n\n"
-            "<b>Como funciona</b>\n"
-            "1. Escolha pagar com Pix ou saldo.\n"
-            "2. Envie o <b>ID</b> da conta (só números).\n"
-            "3. Toque em <b>Enviar agora</b> ou reserve para as 04:10.\n\n"
-            "Se o envio falhar, o valor volta integralmente para o "
-            "seu saldo.",
-            checkout_menu("likes2k", allow_balance=True),
-        )
-    except Exception as exc:  # noqa: BLE001
-        await _customer_callback_error(query, "likes2k", exc)
+    await edit_screen(query, REMOVED_TEXT, back_home())
 
 
 @router.callback_query(F.data == "shop:passe")
@@ -679,6 +649,8 @@ async def shop_reseller(
             products = await resolve_products(config, db)
             p220 = products.get("autolike220")
             p500 = products.get("autolike500")
+            p720 = products.get("autolike720")
+            p2220 = products.get("autolike2220")
             ppasse = products.get("passe")
             prent = products.get("bot_rental")
 
@@ -689,6 +661,8 @@ async def shop_reseller(
 
             p220_price = await reseller_price(p220)
             p500_price = await reseller_price(p500)
+            p720_price = await reseller_price(p720)
+            p2220_price = await reseller_price(p2220)
             passe_price = await reseller_price(ppasse)
             rent_price = await reseller_price(prent)
 
@@ -701,6 +675,8 @@ async def shop_reseller(
                 "<b>Sua tabela atual:</b>\n"
                 f"Auto Like 220: <b>R$ {format_price(p220_price)}/dia</b>\n"
                 f"Auto Like 500: <b>R$ {format_price(p500_price)}/dia</b>\n"
+                f"Auto Like 720: <b>R$ {format_price(p720_price)}/dia</b>\n"
+                f"Auto Like 2220: <b>R$ {format_price(p2220_price)}/dia</b>\n"
                 f"Passe de Elite: <b>R$ {format_price(passe_price)}</b>\n"
                 f"Aluguel do bot: <b>R$ {format_price(rent_price)}</b>\n\n"
                 "Os valores já entram com desconto automaticamente no checkout.",
@@ -1033,6 +1009,8 @@ async def _checkout_details(
     ffhub_shop: FFHubShopApi | None = None,
 ) -> tuple[Decimal, str, str, int, str] | None:
     """Retorna (valor, descrição, uid, dias, metadata_json)."""
+    if code in REMOVED_CODES:
+        return None
     rp = await resolve_product(config, db, code)
     if not rp:
         return None
@@ -1093,11 +1071,6 @@ async def _checkout_details(
             return None
         return price, rp.title, "", rp.product.days, "{}"
 
-    if code == "likes2k":
-        if rp.stock == 0:
-            return None
-        return price, rp.title, "", 0, "{}"
-
     if code in {"reseller_access", "bot_rental"}:
         if rp.stock == 0:
             return None
@@ -1137,6 +1110,9 @@ async def _checkout_pix_locked(
 ) -> None:
     await _ack(query, "Gerando Pix...")
     code, ref_value = _parse_checkout(query.data, "paypix:")
+    if code in REMOVED_CODES:
+        await query.message.answer(REMOVED_TEXT, reply_markup=back_home())
+        return
     details = await _checkout_details(
         db, config, query.from_user.id, code, ref_value, ffhub_shop
     )
@@ -1167,6 +1143,10 @@ async def checkout_binance(
     ffhub_shop: FFHubShopApi,
 ) -> None:
     code, ref_value = _parse_checkout(query.data, "paybnc:")
+    if code in REMOVED_CODES:
+        await _ack(query)
+        await query.message.answer(REMOVED_TEXT, reply_markup=back_home())
+        return
     if code == "balance_topup":
         await _ack(query)
         return
@@ -1223,6 +1203,9 @@ async def _checkout_balance_locked(
 ) -> None:
     await _ack(query)
     code, ref_value = _parse_checkout(query.data, "paybal:")
+    if code in REMOVED_CODES:
+        await query.message.answer(REMOVED_TEXT, reply_markup=back_home())
+        return
     if code == "balance_topup":
         await query.message.answer("Use PIX para adicionar saldo.")
         return

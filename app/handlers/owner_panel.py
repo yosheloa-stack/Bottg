@@ -51,26 +51,25 @@ PAGE_SIZE = 8
 MAIN_PRODUCTS: list[tuple[str, str, str]] = [
     ("autolike220", "Auto Like 220 (por dia)", "Preço de 1 dia do Auto Like 220. O total do plano é este valor vezes os dias."),
     ("autolike500", "Auto Like 500 (por dia)", "Preço de 1 dia do Auto Like 500/1000. O total do plano é este valor vezes os dias."),
-    ("likes2k", "2000 Likes", "Preço do envio único de 2.000 likes."),
-    ("passe", "Passe de Elite", "Preço do Passe de Elite vendido pelo menu Comprar."),
+    ("autolike720", "Auto Like 720 (por dia)", "Preço de 1 dia do Auto Like 720 (envio às 13:01). O total do plano é este valor vezes os dias."),
+    ("autolike2220", "Auto Like 2220 (por dia)", "Preço de 1 dia do Auto Like 2220 (envio às 13:01). O total do plano é este valor vezes os dias."),
+    ("passe", "Passe de Elite (legado)", "Fora da venda local: Passe vende pela Loja de produtos kasane. Preço só de pedidos antigos."),
     ("vip_access", "VIP (30 dias)", "Preço do VIP que libera o /like sem limite semanal."),
     ("reseller_access", "Acesso Revenda", "Preço único para ativar a tabela de revendedor."),
     ("bot_rental", "Aluguel do bot (30 dias)", "Preço do aluguel do bot para 1 grupo por 30 dias."),
-    ("like2_single", "Likes envio único", "Preço do envio único de likes em Presentes e Snickers."),
-    ("snickers", "Snickers", "Preço do código Snickers."),
+    ("like2_single", "Likes envio único (legado)", "Fora da venda; pedidos antigos entregam via kasane ffhub500."),
+    ("snickers", "Snickers (legado)", "Fora da venda local: Snickers vende pela Loja de produtos kasane."),
 ]
 MAIN_LABELS = {code: label for code, label, _ in MAIN_PRODUCTS}
 MAIN_HELP = {code: help_text for code, _, help_text in MAIN_PRODUCTS}
 
 # Chaves/URLs editáveis: alias -> (setting, rótulo, explicação, é_url)
 KEYS: dict[str, tuple[str, str, str, bool]] = {
-    "ls_usuario": ("LS_USUARIO", "Usuário Like System", "Usuário do painel Like System, usado no envio de 2.000 likes. Sem usuário e senha, o 2000 Likes fica indisponível pro cliente.", False),
-    "ls_senha": ("LS_SENHA", "Senha Like System", "Senha do painel Like System. A mensagem é apagada e o valor nunca aparece no painel. Sem ela, o 2000 Likes fica indisponível.", False),
-    "ffhub": ("FFHUB_API_KEY", "Chave Auto Like 500 / presentes", "Chave usada no Auto Like 500, presentes, diamantes antigos e Snickers.", False),
-    "autosystem": ("AUTOSYSTEM_API_KEY", "Chave Auto Like 220", "Chave usada nos envios diários do Auto Like 220.", False),
-    "passe": ("PASSE_API_KEY", "Chave Passe de Elite", "Chave de entrega do Passe de Elite.", False),
+    "ffhub": ("FFHUB_API_KEY", "Chave FFHub (legado)", "Não é mais exigida: Auto Like 500 entrega via kasane ffhub500, com a chave lá. Só diagnóstico de pedidos antigos.", False),
+    "autosystem": ("AUTOSYSTEM_API_KEY", "Chave Auto Like System (legado)", "Não é mais exigida: Auto Like 220 e /like entregam via kasane freefirelikes220, com a chave lá.", False),
+    "passe": ("PASSE_API_KEY", "Chave Passe (legado)", "Não é mais exigida: Passe vende pela Loja de produtos kasane. Só pedidos antigos.", False),
     "mp": ("MERCADOPAGO_ACCESS_TOKEN", "Token Pix (Mercado Pago)", "Access Token que gera os Pix e confirma pagamentos.", False),
-    "bottg": ("BOTTG_SERVICE_KEY", "Chave Loja de produtos", "Chave de serviço da Loja de produtos e da primeira etapa do Auto Like 2220. Sem ela, a loja não carrega e o 2220 fica indisponível.", False),
+    "bottg": ("BOTTG_SERVICE_KEY", "Chave Loja de produtos", "Chave de serviço da kasane: Loja de produtos e Auto Like 220/500/720/2220. Sem ela, esses produtos ficam indisponíveis.", False),
     "kasane_url": ("KASANE_URL", "URL Loja de produtos", "Endereço da Loja de produtos. Normalmente não precisa mexer.", True),
     "hublike_url": ("HUBLIKE_URL", "URL Hublike", "Endereço da Hublike API usada pelo /like quando liberada.", True),
     "hublike_key": ("HUBLIKE_KEY", "Chave Hublike", "Chave da Hublike API.", False),
@@ -108,8 +107,6 @@ def _mask(value: str) -> str:
 # existe na env aparecia como "não definida" no painel (mentira): agora o
 # painel mostra definida + origem, sem mostrar valor nenhum.
 _ENV_ORIGEM = {
-    "LS_USUARIO": "ls_usuario",
-    "LS_SENHA": "ls_senha",
     "FFHUB_API_KEY": "ffhub_api_key",
     "AUTOSYSTEM_API_KEY": "autosystem_api_key",
     "PASSE_API_KEY": "passe_api_key",
@@ -242,8 +239,8 @@ async def cb_product_price(
     rp = await resolve_product(config, db, code)
     current = f"R$ {format_price(rp.price)}" if rp else "não definido"
     service = ""
-    if rp and not rp.service_ready:
-        service = f"\nAtenção: serviço não pronto ({html.escape(rp.service_issue or 'sem chave')})."
+    if rp and not rp.available:
+        service = f"\nIndisponível — motivo: {html.escape(rp.motivo_indisponivel)}."
     await edit_screen(
         query,
         f"<b>{MAIN_LABELS[code]}</b>\n"
@@ -778,15 +775,13 @@ async def cb_diag(query: CallbackQuery, config: Config, db: Database) -> None:
     await query.answer()
     resolved = await resolve_products(config, db)
     lines = ["<b>DIAGNÓSTICO DOS PRODUTOS</b>", "━━━━━━━━━━━━━━━━━━━━", ""]
-    for code, label, _ in MAIN_PRODUCTS:
-        rp = resolved.get(code)
-        if not rp:
-            continue
+    for code, rp in resolved.items():
+        label = MAIN_LABELS.get(code, rp.title)
         lines.append(
             f"<b>{label}</b>\n"
             f"R$ {format_price(rp.price)} · estoque {rp.stock_label} · "
             f"{'à venda' if rp.available else 'bloqueado'}"
-            + (f" ({html.escape(rp.service_issue)})" if not rp.service_ready and rp.service_issue else "")
+            + (f" — motivo: {html.escape(rp.motivo_indisponivel)}" if not rp.available else "")
         )
         lines.append("")
     await edit_screen(query, "\n".join(lines).rstrip(), _kb([_back("own:pedidos")]))
@@ -909,9 +904,8 @@ async def cb_cmds(query: CallbackQuery, config: Config) -> None:
         "<b>COMANDOS ANTIGOS</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Continuam funcionando, mas o caminho principal é o painel:\n\n"
-        "<code>/preco 2k 14,00</code> · <code>/estoque 220 -1</code>\n"
-        "<code>/setkey ls_usuario USUARIO</code>\n"
-            "<code>/setkey ls_senha SENHA</code>\n"
+        "<code>/preco 720 14,00</code> · <code>/preco 2220 14,00</code> · <code>/estoque 220 -1</code>\n"
+        "<code>/setkey bottg CHAVE_SERVICO_KASANE</code>\n"
         "<code>/produtos</code> · <code>/catalogoloja</code>\n"
         "<code>/reembolsar PEDIDO</code> · <code>/concluir PEDIDO</code>\n"
         "<code>/vip</code> · <code>/vip2</code> · <code>/liberarlike2</code>\n"
@@ -949,6 +943,14 @@ async def cb_ask(
     title = ""
     prompt = ""
     back = "own:home"
+    if action.startswith(("price:", "stock:")) and action.split(":", 1)[1] == "likes2k":
+        await edit_screen(
+            query,
+            "<b>2000 Likes avulso foi removido da venda.</b>\n\n"
+            "Nada foi alterado. Preços atuais em Auto Like 720/2220.",
+            _kb([_back("own:precos")]),
+        )
+        return
     if action.startswith("price:"):
         code = action.split(":", 1)[1]
         rp = await resolve_product(config, db, code)
@@ -1029,24 +1031,31 @@ async def _apply_key_live(alias: str, value: str, services: dict) -> None:
         services["passe"]._key = value
     elif alias == "likes" and services.get("likes_api"):
         services["likes_api"]._key = value
-    elif alias == "ls_usuario" and services.get("likesystem_api"):
-        services["likesystem_api"].set_usuario(value)
-    elif alias == "ls_senha" and services.get("likesystem_api"):
-        services["likesystem_api"].set_senha(value)
     elif alias == "ia" and services.get("support_ai"):
         services["support_ai"]._key = value
     elif alias == "hublike_url" and services.get("hublike_api"):
         services["hublike_api"].base_url = value
     elif alias == "hublike_key" and services.get("hublike_api"):
         services["hublike_api"].api_key = value
-    elif alias in {"bottg", "kasane_url"} and services.get("kasane_produtos"):
-        api = services["kasane_produtos"]
-        if alias == "bottg":
-            api._key = value
-        else:
-            api._base = value.rstrip("/")
-        api._cache = []
-        api._cache_at = 0.0
+    elif alias in {"bottg", "kasane_url"}:
+        # Loja + etapas 720/2220: todos os clientes kasane na hora.
+        for name in ("kasane_produtos", "reserva_kasane", "kasane_etapas"):
+            api = services.get(name)
+            if not api:
+                continue
+            if alias == "bottg":
+                if hasattr(api, "set_key"):
+                    api.set_key(value)
+                else:
+                    api._key = value
+            else:
+                if hasattr(api, "set_base"):
+                    api.set_base(value)
+                else:
+                    api._base = value.rstrip("/")
+            if hasattr(api, "_cache"):
+                api._cache = []
+                api._cache_at = 0.0
 
 
 @router.message(OwnerPanel.waiting_value, F.chat.type == "private", F.text.regexp(r"^(?!/).+"))
@@ -1060,7 +1069,8 @@ async def receive_value(
     likes_api=None,
     autosystem_likes_api=None,
     ffhub_shop=None,
-    likesystem_api=None,
+    reserva_kasane=None,
+    kasane_etapas=None,
     passe=None,
     gateway=None,
     support_ai=None,
@@ -1075,7 +1085,8 @@ async def receive_value(
         "likes_api": likes_api,
         "autosystem_likes_api": autosystem_likes_api,
         "ffhub_shop": ffhub_shop,
-        "likesystem_api": likesystem_api,
+        "reserva_kasane": reserva_kasane,
+        "kasane_etapas": kasane_etapas,
         "passe": passe,
         "gateway": gateway,
         "support_ai": support_ai,
@@ -1091,6 +1102,12 @@ async def receive_value(
         await message.reply(text + "\nEnvie de novo ou toque em Cancelar no painel.")
 
     # ----- preços -----
+    if action.startswith(("price:", "stock:")) and action.split(":", 1)[1] == "likes2k":
+        return await done(
+            "<b>2000 Likes avulso foi removido da venda.</b>\n\n"
+            "Nada foi alterado. Preços atuais em Auto Like 720/2220.",
+            "own:precos",
+        )
     if action.startswith("price:"):
         code = action.split(":", 1)[1]
         value = _parse_price(raw)

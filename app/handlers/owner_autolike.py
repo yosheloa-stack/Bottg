@@ -1,4 +1,4 @@
-"""Comando de Auto Like (220, 500 e 2220) exclusivo dos donos."""
+"""Comando de Auto Like (220, 500, 720 e 2220) exclusivo dos donos."""
 from __future__ import annotations
 
 import html
@@ -53,7 +53,7 @@ async def cmd_owner_autolike(
     command: CommandObject,
     config: Config,
     db: Database,
-    ffhub_shop: FFHubShopApi,
+    kasane500_api,
     bot: Bot,
 ) -> None:
     owner_id = await resolve_owner_id(message, bot, config)
@@ -69,11 +69,12 @@ async def cmd_owner_autolike(
             "Ativar (região BR):\n"
             "<code>/autolike 220 ID DIAS</code> — 220 likes/dia às 04:10\n"
             "<code>/autolike 500 ID DIAS</code> — aprox. 500 a 1.000 likes/dia às 04:10\n"
+            "<code>/autolike 720 ID DIAS</code> — 720 likes/dia às 13:01\n"
             "<code>/autolike 2220 ID DIAS</code> — 2.220 likes/dia às 13:01\n"
             "<code>/autolike ID DIAS</code> — mesmo que o 500\n\n"
             "Exemplo:\n"
             "<code>/autolike 2220 813856263 7</code>\n\n"
-            "Gerenciar (220, 500 e 2220):\n"
+            "Gerenciar (220, 500, 720 e 2220):\n"
             "<code>/autolike list</code>\n"
             "<code>/autolike status ID</code>\n"
             "<code>/autolike cancel ID</code>\n"
@@ -102,7 +103,7 @@ async def cmd_owner_autolike(
                 subs = []
         if not subs:
             await message.reply(
-                "<b>Auto Likes ativos</b>\n\nNenhum ativo (220, 500 ou 2220)."
+                "<b>Auto Likes ativos</b>\n\nNenhum ativo (220, 500, 720 ou 2220)."
             )
             return
 
@@ -146,7 +147,7 @@ async def cmd_owner_autolike(
             subs = [sub] if sub else []
         if not subs:
             await message.reply(
-                "Nenhum Auto Like (220, 500 ou 2220) encontrado para esse ID."
+                "Nenhum Auto Like (220, 500, 720 ou 2220) encontrado para esse ID."
             )
             return
 
@@ -204,16 +205,17 @@ async def cmd_owner_autolike(
         await message.reply(_removed_text(uid, removed))
         return
 
-    # /autolike [220|500|2220] ID DIAS [BR] — sem plano, é o 500 (compat).
+    # /autolike [220|500|720|2220] ID DIAS [BR] — sem plano, é o 500 (compat).
     plan = "500"
     rest = args
-    if args[0] in {"220", "500", "2220"}:
+    if args[0] in {"220", "500", "720", "2220"}:
         plan = args[0]
         rest = args[1:]
     if not rest:
         await message.reply(
             "Use: <code>/autolike 220 ID DIAS</code>, "
-            "<code>/autolike 500 ID DIAS</code> ou "
+            "<code>/autolike 500 ID DIAS</code>, "
+            "<code>/autolike 720 ID DIAS</code> ou "
             "<code>/autolike 2220 ID DIAS</code>"
         )
         return
@@ -254,17 +256,18 @@ async def cmd_owner_autolike(
         )
         return
 
-    provider = {"220": "autosystem", "500": "ffhub", "2220": "reserva2220"}[plan]
+    provider = {"220": "autosystem", "500": "ffhub", "720": "kasane720", "2220": "reserva2220"}[plan]
     plan_label, per_send = {
         "220": ("220 LIKE", "220 likes"),
         "500": ("500/1000+ LIKE", "500 a 1.000 likes"),
+        "720": ("720 LIKE", "720 likes"),
         "2220": ("2220 LIKE", "2.220 likes"),
     }[plan]
 
-    if plan == "500" and not ffhub_shop.configured:
+    if plan == "500" and not kasane500_api.configured:
         await message.reply(
             "<b>Serviço do Auto Like 500 não configurado.</b>\n"
-            "Configure no painel do dono antes de ativar."
+            "Falta a chave de serviço da kasane (BOTTG_SERVICE_KEY)."
         )
         return
 
@@ -375,7 +378,7 @@ async def cmd_owner_autolike(
         if sub:
             next_send_ts = sub.get("next_send_at")
     else:
-        # 220/2220 manual do dono: pedido sintético negativo único; a
+        # 220/720/2220 manual do dono: pedido sintético negativo único; a
         # criação soma dias se já houver assinatura ativa do mesmo dono.
         synthetic_order_id = -int(time.time() * 1000)
         try:
@@ -387,10 +390,10 @@ async def cmd_owner_autolike(
                     days_total=days,
                 )
             else:
-                create = getattr(db, "create_autolike2220_subscription", None)
+                create = getattr(db, f"create_autolike{plan}_subscription", None)
                 if not callable(create):
                     await message.reply(
-                        "<b>Auto Like 2220 ainda não está ligado no banco.</b>\n"
+                        f"<b>Auto Like {plan} ainda não está ligado no banco.</b>\n"
                         "Nada foi ativado."
                     )
                     return
@@ -417,7 +420,7 @@ async def cmd_owner_autolike(
                 sub = None
             if sub:
                 next_send_ts = sub.get("next_send_at")
-        if not next_send_ts and plan == "2220":
+        if not next_send_ts and plan in {"720", "2220"}:
             now = datetime.now(TZ_BR)
             target = now.replace(hour=13, minute=1, second=0, microsecond=0)
             if now >= target:
@@ -429,7 +432,7 @@ async def cmd_owner_autolike(
         if notify_chat_id is not None
         else "As entregas serão avisadas no privado."
     )
-    if plan == "2220":
+    if plan in {"720", "2220"}:
         footer = "Envio diário às <b>13:01</b> (horário de Brasília).\n" + footer
     await send_fancy(
         bot,
@@ -453,14 +456,16 @@ async def cmd_owner_autolike(
     )
 
 
-# ---------- Remover ID do Auto Like 220 / 500 / 2220 ----------
-PLAN_LABEL = {"ffhub": "500", "autosystem": "220", "reserva2220": "2220"}
+# ---------- Remover ID do Auto Like 220 / 500 / 720 / 2220 ----------
+PLAN_LABEL = {"ffhub": "500", "autosystem": "220", "kasane720": "720", "reserva2220": "2220"}
 
 
 def _plan_label(sub: dict) -> str:
     raw = str(sub.get("provider") or sub.get("product_code") or "ffhub").lower()
     if "2220" in raw:
         return "2220"
+    if "720" in raw:
+        return "720"
     if "220" in raw or "autosystem" in raw:
         return "220"
     return PLAN_LABEL.get(raw, "500")
@@ -468,7 +473,7 @@ def _plan_label(sub: dict) -> str:
 
 def _removed_text(uid: str, removed: list[dict]) -> str:
     if not removed:
-        return "Esse ID não está cadastrado em nenhum Auto Like ativo (220, 500 ou 2220)."
+        return "Esse ID não está cadastrado em nenhum Auto Like ativo (220, 500, 720 ou 2220)."
     plans = ", ".join(sorted({f"Auto Like {_plan_label(s)}" for s in removed}))
     return (
         "<b>ID removido do Auto Like</b>\n"
@@ -482,7 +487,7 @@ def _removed_text(uid: str, removed: list[dict]) -> str:
 async def _removal_menu(db: Database) -> tuple[str, InlineKeyboardMarkup | None]:
     subs = await db.active_autolikes_all(limit=90)
     if not subs:
-        return "<b>REMOVER ID DO AUTO LIKE</b>\n\nNenhum ID ativo no 220, 500 ou 2220.", None
+        return "<b>REMOVER ID DO AUTO LIKE</b>\n\nNenhum ID ativo no 220, 500, 720 ou 2220.", None
 
     lines = [
         "<b>REMOVER ID DO AUTO LIKE</b>",

@@ -62,12 +62,15 @@ def test_menu_principal_por_intencao():
 
 
 def test_comprar_com_preco_no_botao_e_diamante_unico():
-    markup = products_menu("pt", {"likes2k": Decimal("14.00"), "autolike220": Decimal("0.60")})
+    markup = products_menu("pt", {"autolike720": Decimal("14.00"), "autolike220": Decimal("0.60")})
     labels = [b.text for b in buttons(markup)]
     callbacks = [b.callback_data for b in buttons(markup)]
-    assert "2000 Likes — R$ 14,00" in labels
+    assert "Auto Like 720 — R$ 14,00/dia" in labels
+    assert not any("2000" in label for label in labels)
+    assert "shop:likes2k" not in callbacks
     assert "Auto Like 220 — R$ 0,60/dia" in labels
-    assert callbacks.count("kp:menu") == 1  # diamantes: entrada única
+    assert "kp:cat:passe" in callbacks  # passe via Loja kasane
+    assert callbacks.count("kp:menu") == 2  # diamantes + presentes, Loja kasane
     assert "xs:dima" not in callbacks
     # menu antigo também não tem segunda entrada de diamantes
     old_callbacks = [b.callback_data for b in buttons(more_menu())]
@@ -227,7 +230,7 @@ def test_2k_sem_chave_devolve_e_avisa_dono(tmp_path):
         asyncio.run(deliver_likesystem_2k(bot, db, api, order, config))
     assert exc.value.kind == "refunded"
     assert asyncio.run(db.get_balance_cents(USER)) == 1400
-    assert any("Usuário/senha do Like System" in text for _, text in bot.messages)
+    assert any("Userbot 2.000 via kasane" in text for _, text in bot.messages)
 
 
 # ---------------------------------------------------------------------------
@@ -297,13 +300,13 @@ def test_painel_fluxo_preco_por_botoes(tmp_path):
     config = load_config()
     object.__setattr__(config, "admin_ids", [OWNER])
     asyncio.run(db.init_product_settings(config.products))
-    asyncio.run(db.set_price("likes2k", "10.00"))
+    asyncio.run(db.set_price("autolike720", "10.00"))
 
-    # 1) dono toca em "Enviar novo preço" do 2000 Likes
+    # 1) dono toca em "Enviar novo preço" do Auto Like 720
     state = FakeState()
-    query = FakeQuery("own:ask:price:likes2k")
+    query = FakeQuery("own:ask:price:autolike720")
     asyncio.run(owner_panel.cb_ask(query, state, config, db, kasane_produtos=None))
-    assert state.data["own_action"] == "price:likes2k"
+    assert state.data["own_action"] == "price:autolike720"
     assert "R$ 10,00" in query.edited[-1][0]
     labels = [b.text for b in buttons(query.edited[-1][1])]
     assert "Cancelar" in labels
@@ -316,7 +319,7 @@ def test_painel_fluxo_preco_por_botoes(tmp_path):
     text = message.answers[-1][0]
     assert "Antigo: <b>R$ 10,00</b>" in text
     assert "Novo: <b>R$ 14,00</b>" in text
-    setting = asyncio.run(db.get_product_setting("likes2k"))
+    setting = asyncio.run(db.get_product_setting("autolike720"))
     assert Decimal(str(setting["price"])) == Decimal("14.00")
 
 
@@ -325,19 +328,19 @@ def test_painel_chave_mascarada_e_aplicada(tmp_path):
     config = load_config()
     object.__setattr__(config, "admin_ids", [OWNER])
     state = FakeState()
-    asyncio.run(state.update_data(own_action="key:ls_senha"))
-    api = SimpleNamespace(_senha="", set_senha=lambda v: setattr(api, "_senha", v))
+    asyncio.run(state.update_data(own_action="key:bottg"))
+    api = SimpleNamespace(_key="", set_key=lambda v: setattr(api, "_key", v))
     message = FakeMessage("chave-secreta-123456789")
     asyncio.run(owner_panel.receive_value(
         message, state, config, db, FakeBot(), kasane_produtos=None,
-        likesystem_api=api,
+        kasane_etapas=api,
     ))
     text = message.answers[-1][0]
     assert "chave-secreta-123456789" not in text
     assert "chav" not in text and "6789" not in text  # nenhum pedaço do segredo
     assert message.deleted is True
-    assert api._senha == "chave-secreta-123456789"
-    assert asyncio.run(db.get_owner_setting("LS_SENHA")) == "chave-secreta-123456789"
+    assert api._key == "chave-secreta-123456789"
+    assert asyncio.run(db.get_owner_setting("BOTTG_SERVICE_KEY")) == "chave-secreta-123456789"
 
 
 def test_painel_so_dono(tmp_path):

@@ -1,4 +1,4 @@
-"""Auto Like 2220 do Bottg: Reserva 220 (gate medido) + Scarpe 2.000.
+"""Auto Like 2220 do Bottg: Reserva 220 (gate medido) + userbot 2.000 via kasane.
 
 Desenho fechado (Yosh, 2026-12-15):
 - Assinatura reusa ``ffhub_autolike_subscriptions`` com
@@ -9,7 +9,7 @@ Desenho fechado (Yosh, 2026-12-15):
 - Rodada diária às 13:01 BRT, serial, um ID por vez, com catch-up no mesmo
   dia (boot às 15:00 roda a rodada de hoje; nunca remarcar para 04:10 —
   04:10 é a janela dos outros Auto Likes, não desta).
-- Gate fail-closed medido: a segunda etapa (2.000) só sai se a primeira
+- Gate fail-closed medido: a segunda etapa (userbot 2.000) só sai se a primeira
   etapa mediu >= 220 entrando (``entrou`` da kasane e/ou delta
   antes->depois; vale o MENOR número confiável). Sem contador confiável
   não libera. Gate < 220: segunda etapa não chama e o dia não desconta.
@@ -150,24 +150,26 @@ def _configurado(valor: Any) -> bool:
     return bool(getattr(valor, "configured", False))
 
 
-def disponibilidade_2220(reserva: Any, scarpe: Any) -> Disponibilidade:
-    """As duas etapas precisam estar configuradas para vender o 2220.
+def disponibilidade_2220(reserva: Any, userbot: Any = None) -> Disponibilidade:
+    """2220 só depende da kasane (KASANE_URL/BOTTG_SERVICE_KEY).
 
-    Aceita bool ou objeto com ``.configured`` (ReservaKasaneApi /
-    LikeSystemScarpe). Sem uma das credenciais a compra fica indisponível
-    e nada é cobrado.
+    As duas etapas (Reserva 220 e userbot 2.000/FFD VIP) saem pela
+    kasane com a mesma service key; sessão do userbot fica lá, nunca no
+    Bottg. Aceita bool ou objeto com ``.configured``. Sem a service key
+    a compra fica indisponível e nada é cobrado; se a kasane responder
+    nao_configurado (reserva ou userbot2000) na hora do envio, o dia
+    fecha indisponível sem desconto e o dono é alertado — nunca vende
+    nem entrega sem o userbot configurado de verdade na kasane.
     """
-    faltando = []
-    if not _configurado(reserva):
-        faltando.append("Reserva via kasane (KASANE_URL/BOTTG_SERVICE_KEY)")
-    if not _configurado(scarpe):
-        faltando.append("segunda etapa (LS_USUARIO/LS_SENHA)")
-    if not faltando:
+    if _configurado(reserva) and (userbot is None or _configurado(userbot)):
         return Disponibilidade(disponivel=True)
     return Disponibilidade(
         disponivel=False,
         motivo_cliente="O Auto Like 2220 está indisponível no momento.",
-        motivo_dono="Auto Like 2220 sem configurar: " + "; ".join(faltando),
+        motivo_dono=(
+            "Auto Like 2220 sem configurar: kasane "
+            "(KASANE_URL/BOTTG_SERVICE_KEY)"
+        ),
     )
 
 
@@ -358,6 +360,11 @@ class Resultado2220:
     tentativa_id: int | None = None
     ja_existia: bool = False
 
+    @property
+    def userbot_entrou(self) -> int | None:
+        """Segunda etapa (userbot 2.000); coluna histórica scarpe_entrou."""
+        return self.scarpe_entrou
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
@@ -368,6 +375,8 @@ class Resultado2220:
             "antes": self.antes,
             "reserva_entrou": self.reserva_entrou,
             "scarpe_entrou": self.scarpe_entrou,
+            "userbot_entrou": self.scarpe_entrou,
+            "segunda_etapa": self.scarpe_entrou,
             "total": self.total,
             "depois": self.depois,
             "dias_restantes": self.dias_restantes,
@@ -485,7 +494,7 @@ def texto_aviso_dono(resultado: Resultado2220) -> str:
     if resultado.reserva_entrou is not None:
         linhas.append(f"Reserva: <b>+{_fmt(resultado.reserva_entrou)}</b>")
     if resultado.scarpe_entrou is not None:
-        linhas.append(f"Scarpe: <b>+{_fmt(resultado.scarpe_entrou)}</b>")
+        linhas.append(f"Userbot 2.000: <b>+{_fmt(resultado.scarpe_entrou)}</b>")
     if resultado.total is not None:
         linhas.append(f"Total: <b>+{_fmt(resultado.total)}</b>")
     if resultado.depois is not None:
@@ -504,7 +513,7 @@ def texto_aviso_dono(resultado: Resultado2220) -> str:
 # ── orquestrador ──────────────────────────────────────────────────────
 # Dependências injetadas (testável com mock, sem rede):
 #   reserva_fn(game_id, chave_idempotencia) -> ReservaResult | dict
-#   scarpe_fn(game_id, quantidade)          -> LikeSystemResult | dict
+#   userbot_fn(game_id, chave)             -> EtapaResult | dict (kasane userbot2000)
 #   perfil_fn(game_id)                      -> dict|None (nick/likes) [opcional]
 #   notify_client(assinatura, texto, resultado)
 #   notify_owner(texto, resultado)
@@ -512,7 +521,8 @@ def texto_aviso_dono(resultado: Resultado2220) -> str:
 #   clock() -> datetime
 
 ReservaFn = Callable[[str, str], Awaitable[Any]]
-ScarpeFn = Callable[[str, int], Awaitable[Any]]
+UserbotFn = Callable[[str, str], Awaitable[Any]]
+ScarpeFn = UserbotFn  # nome histórico
 PerfilFn = Callable[[str], Awaitable[Any]]
 NotifyClient = Callable[[dict, str, Resultado2220], Awaitable[None]]
 NotifyOwner = Callable[[str, Resultado2220], Awaitable[None]]
@@ -559,23 +569,73 @@ def _normaliza_reserva(bruto: Any) -> _Etapa:
     )
 
 
-def _normaliza_scarpe(bruto: Any) -> _Etapa:
+def _normaliza_segunda_etapa(bruto: Any) -> _Etapa:
+    """Userbot 2.000 via kasane {ok,antes,depois,entrou,nick,erro,incerto,
+    nao_configurado}; aceita também o formato legado do painel local
+    {ok,error,data:{likes_sent,likes_before,likes_after,player_nickname}}
+    para mocks/legado não quebrarem."""
     data = _campo(bruto, "data") or {}
     if not isinstance(data, dict):
         data = {}
-    entrou = _inteiro(
-        _campo(bruto, "entrou", data.get("likes_sent"))
-    )
+    entrou = _inteiro(_campo(bruto, "entrou"))
+    if entrou is None:
+        entrou = _inteiro(data.get("likes_sent"))
+    antes = _inteiro(_campo(bruto, "antes"))
+    if antes is None:
+        antes = _inteiro(data.get("likes_before"))
+    depois = _inteiro(_campo(bruto, "depois"))
+    if depois is None:
+        depois = _inteiro(data.get("likes_after"))
     return _Etapa(
         ok=bool(_campo(bruto, "ok", False)),
         incerto=bool(_campo(bruto, "incerto", False)),
         nao_configurado=bool(_campo(bruto, "nao_configurado", False)),
-        antes=_inteiro(data.get("likes_before")),
-        depois=_inteiro(data.get("likes_after")),
+        antes=antes,
+        depois=depois,
         entrou=entrou,
-        nick=data.get("player_nickname") or _campo(bruto, "nick") or None,
-        erro=_campo(bruto, "error") or _campo(bruto, "erro") or None,
+        nick=_campo(bruto, "nick") or data.get("player_nickname") or None,
+        erro=_campo(bruto, "erro") or _campo(bruto, "error") or None,
     )
+
+
+async def _chama_scarpe(fn: Any, game_id: str, qtd: int, chave: str):
+    """scarpe_fn novo recebe a chave de idempotência; mock antigo (2 args)
+    continua válido."""
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+        params = [
+            p for p in sig.parameters.values()
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        ]
+        aceita_chave = len(params) >= 3 or any(
+            p.kind == p.VAR_POSITIONAL for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        aceita_chave = True
+    if aceita_chave:
+        return await fn(game_id, qtd, chave)
+    return await fn(game_id, qtd)
+
+
+async def _chama_userbot(fn: Any, game_id: str, chave: str):
+    """userbot_fn(game_id, chave); mock legado (game_id, quantidade)
+    continua válido recebendo 2000 como segundo argumento posicional
+    apenas quando a assinatura pede quantidade explicitamente."""
+    import inspect
+
+    try:
+        params = [
+            p for p in inspect.signature(fn).parameters.values()
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        ]
+        nomes = [p.name for p in params]
+    except (TypeError, ValueError):
+        nomes = []
+    if any(nome in {"quantidade", "qtd", "amount"} for nome in nomes):
+        return await fn(game_id, META_SEGUNDA_ETAPA)
+    return await fn(game_id, chave)
 
 
 def _medido_gate(reserva: _Etapa) -> int | None:
@@ -602,7 +662,8 @@ class Orquestrador2220:
         conn: Any,
         *,
         reserva_fn: ReservaFn,
-        scarpe_fn: ScarpeFn,
+        userbot_fn: UserbotFn | None = None,
+        scarpe_fn: UserbotFn | None = None,
         notify_client: NotifyClient | None = None,
         notify_owner: NotifyOwner | None = None,
         aplicar_dia: AplicarDia | None = None,
@@ -611,7 +672,11 @@ class Orquestrador2220:
     ) -> None:
         self._conn = conn
         self._reserva_fn = reserva_fn
-        self._scarpe_fn = scarpe_fn
+        # scarpe_fn é o nome histórico do parâmetro; a segunda etapa do
+        # 2220 é o userbot2000 da kasane, nunca Scarpe.
+        self._userbot_fn = userbot_fn or scarpe_fn
+        if self._userbot_fn is None:
+            raise TypeError("Orquestrador2220 exige userbot_fn")
         self._notify_client = notify_client
         self._notify_owner = notify_owner
         self._aplicar_dia = aplicar_dia
@@ -792,21 +857,26 @@ class Orquestrador2220:
             self._conn,
             tentativa_id,
             agora_ts=int(_em_brt(self._clock()).timestamp()),
-            etapa="scarpe",
+            etapa="userbot",
             scarpe_antes=scarpe_antes,
         )
         try:
-            bruto = await self._scarpe_fn(game_id, META_SEGUNDA_ETAPA)
-            scarpe = _normaliza_scarpe(bruto)
+            bruto = await _chama_userbot(
+                self._userbot_fn, game_id, f"{chave}:userbot2000",
+            )
+            scarpe = _normaliza_segunda_etapa(bruto)
         except Exception as exc:  # noqa: BLE001 - exceção = incerto
-            logger.exception("Auto Like 2220: scarpe_fn levantou exceção")
+            logger.exception("Auto Like 2220: userbot_fn levantou exceção")
             scarpe = _Etapa(
                 incerto=True, erro=f"exceção na segunda etapa: {type(exc).__name__}"
             )
 
         resultado.nick = scarpe.nick or resultado.nick
-        if scarpe.entrou is not None:
-            resultado.scarpe_entrou = max(0, scarpe.entrou)
+        # Medido da segunda etapa: menor número confiável entre entrou e
+        # delta antes->depois (kasane), igual ao gate da primeira.
+        medido_scarpe = _medido_gate(scarpe)
+        if medido_scarpe is not None:
+            resultado.scarpe_entrou = medido_scarpe
             resultado.total = medido + resultado.scarpe_entrou
         if scarpe.depois is not None:
             resultado.depois = scarpe.depois
@@ -832,7 +902,7 @@ class Orquestrador2220:
             resultado.status = STATUS_NAO_CONFIGURADO
             resultado.motivo = scarpe.erro or "segunda_etapa_nao_configurada"
             return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if scarpe.incerto or (scarpe.ok and scarpe.entrou is None):
+        if scarpe.incerto or (scarpe.ok and medido_scarpe is None):
             # Incerto (ou sucesso sem número confirmado): não desconta
             # até resolver, mesmo com parcial já confirmado.
             resultado.status = STATUS_ANALISE
@@ -906,7 +976,7 @@ class Orquestrador2220:
                 )
         logger.info(
             "Auto Like 2220 | sub=%s data=%s status=%s reserva=%s "
-            "scarpe=%s total=%s dia_descontado=%s",
+            "userbot=%s total=%s dia_descontado=%s",
             resultado.subscription_id, resultado.data_brt, resultado.status,
             resultado.reserva_entrou, resultado.scarpe_entrou,
             resultado.total, resultado.dia_descontado,

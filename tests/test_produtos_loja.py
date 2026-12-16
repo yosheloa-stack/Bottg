@@ -348,34 +348,14 @@ def test_liberar_portado_registrado():
     assert "produtos" in names
 
 
-def test_store_checkout_likes2k_cinco_valores(monkeypatch):
-    from decimal import Decimal
-
+def test_store_checkout_likes2k_removido_nao_cobra(monkeypatch):
+    """2000 Likes avulso removido: checkout antigo não gera cobrança."""
     from app.handlers import store
 
-    rp = SimpleNamespace(
-        code="likes2k",
-        title="2000 Likes",
-        price=Decimal("5.00"),
-        stock=-1,
-        service_ready=True,
-        available=True,
-        product=SimpleNamespace(days=0, delivery="likesystem_2k"),
-    )
-
-    async def fake_resolve(config, db, code):
-        return rp
-
-    class FakeDb:
-        async def is_reseller(self, user_id):
-            return False
-
-    monkeypatch.setattr(store, "resolve_product", fake_resolve)
     details = asyncio.run(
-        store._checkout_details(FakeDb(), SimpleNamespace(), USER, "likes2k", "")
+        store._checkout_details(object(), SimpleNamespace(), USER, "likes2k", "")
     )
-    amount, description, game_id, days, metadata = details  # era o ValueError
-    assert amount == Decimal("5.00") and metadata == "{}"
+    assert details is None
 
 
 def test_menu_produtos_tem_loja():
@@ -387,8 +367,8 @@ def test_menu_produtos_tem_loja():
         for button in row
     }
     assert "kp:menu" in callbacks
-    # nada do que já existia foi removido
-    assert {"shop:auto220", "shop:likes2k", "shop:more"} <= callbacks
+    assert {"shop:auto220", "shop:auto720", "shop:auto2220", "kp:cat:passe", "kp:menu"} <= callbacks
+    assert "shop:likes2k" not in callbacks  # 2000 avulso removido
 
 
 # ---------- preço de diamantes: /preco antigo vale na loja ----------

@@ -22,7 +22,6 @@ from app.keyboards.inline import back_home
 from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import measured_delta
-from app.services.likesystem import LikeSystemApi
 from app.utils import clean_game_id
 
 logger = logging.getLogger(__name__)
@@ -39,10 +38,9 @@ async def receive_paid_autolike_uid(
     message: Message,
     db: Database,
     config: Config,
-    ffhub_shop: FFHubShopApi,
+    kasane500_api,
     autosystem_likes_api: AutoSystemLikesApi,
     api_orders: ApiOrders,
-    likesystem_api: LikeSystemApi,
 ) -> None:
     if not message.from_user or message.chat.type != "private":
         return
@@ -100,6 +98,7 @@ async def receive_paid_autolike_uid(
         "ffhub_autolike",
         "ffhub_like_once",
         "autosystem_autolike",
+        "autolike720",
         "autolike2220",
         "likesystem_2k",
     }:
@@ -113,7 +112,7 @@ async def receive_paid_autolike_uid(
 
     await db.set_order_game_id(order["id"], uid)
 
-    if product.delivery in {"autosystem_autolike", "ffhub_autolike", "autolike2220"}:
+    if product.delivery in {"autosystem_autolike", "ffhub_autolike", "autolike720", "autolike2220"}:
         # Região travada em BR: o envio diário não recebe outra região,
         # então a tela diz isso antes de ativar (sem prometer o que não sai).
         await message.reply(
@@ -159,7 +158,7 @@ async def receive_paid_autolike_uid(
     if product.delivery == "ffhub_like_once":
         await db.update_order_status(order["id"], "paid")
         sending = await message.reply("Enviando seus likes...")
-        result = await ffhub_shop.send_paid_likes(uid)
+        result = await kasane500_api.send_paid_likes(uid)
 
         if not result.ok:
             try:
@@ -229,7 +228,7 @@ async def _activate_autolike(
     uid: str,
     region: str,
 ) -> None:
-    """Cria (ou soma dias na) assinatura 220, 500 ou 2220 após o ID.
+    """Cria (ou soma dias na) assinatura 220, 500, 720 ou 2220 após o ID.
 
     Mesmo usuário + mesmo ID + mesmo plano nunca duplica: os dias somam
     na assinatura ativa existente. Região é BR (única entregue hoje).
@@ -250,6 +249,7 @@ async def _activate_autolike(
     plans = {
         "autosystem_autolike": ("autosystem", "220 LIKE", "220 likes", 90),
         "ffhub_autolike": ("ffhub", "500/1000+ LIKE", "500 a 1.000 likes", 365),
+        "autolike720": ("kasane720", "720 LIKE", "720 likes", 90),
         "autolike2220": ("reserva2220", "2220 LIKE", "2.220 likes", 90),
     }
     provider, plan_label, per_send, max_days = plans.get(
@@ -263,23 +263,20 @@ async def _activate_autolike(
         )
         return
 
-    if product.delivery == "autosystem_autolike" and not autosystem_likes_api.enabled:
-        await db.update_order_status(order["id"], "failed")
-        await message.reply(
-            "O serviço não está configurado no momento. "
-            "Fale com o suporte."
-        )
-        return
+    # Auto Like 220 entrega via kasane freefirelikes220: ativação não
+    # exige chave local; kasane nao_configurado na entrega vira
+    # indisponível sem desconto + alerta (scheduler).
 
     existing = await _existing_active_sub(db, user_id, uid, provider)
     merged = bool(existing and int(existing.get("order_id") or 0) != int(order["id"]))
 
     sub_id = None
     try:
-        if product.delivery == "autolike2220":
-            create = getattr(db, "create_autolike2220_subscription", None)
+        if product.delivery in {"autolike720", "autolike2220"}:
+            create_name = f"create_{product.delivery}_subscription"
+            create = getattr(db, create_name, None)
             if not callable(create):
-                raise RuntimeError("create_autolike2220_subscription ausente")
+                raise RuntimeError(f"{create_name} ausente")
             result = await create(
                 order_id=int(order["id"]),
                 user_id=user_id,
@@ -348,7 +345,7 @@ async def _activate_autolike(
                 sub = None
             if sub:
                 next_send_ts = sub.get("next_send_at")
-    if not next_send_ts and product.delivery == "autolike2220":
+    if not next_send_ts and product.delivery in {"autolike720", "autolike2220"}:
         next_send_ts = _next_1301_epoch()
 
     footer = None
@@ -357,7 +354,7 @@ async def _activate_autolike(
             f"Dias somados ao plano existente deste ID: <b>+{days} dias</b>.\n"
             "Acompanhe em <b>Meus envios</b>."
         )
-    elif product.delivery == "autolike2220":
+    elif product.delivery in {"autolike720", "autolike2220"}:
         footer = (
             "Envio diário às <b>13:01</b> (horário de Brasília).\n"
             "Acompanhe cada envio em <b>Meus envios</b>."
@@ -508,21 +505,56 @@ async def _alert_2k_admins(bot: Bot, config, order: dict, detail: str) -> None:
     )
 
 
+def _normaliza_2k_legado(bruto) -> dict:
+    """Normaliza kasane userbot2000 {ok,antes,depois,entrou,nick,erro,incerto,
+    nao_configurado} e o formato legado do painel local
+    {ok,status,data:{likes_sent,player_nickname},error}."""
+    data = getattr(bruto, "data", None)
+    if not isinstance(data, dict):
+        data = {}
+    def _int(*valores):
+        for valor in valores:
+            if valor is None or isinstance(valor, bool):
+                continue
+            try:
+                return int(valor)
+            except (TypeError, ValueError):
+                continue
+        return None
+    return {
+        "ok": bool(getattr(bruto, "ok", False)),
+        "status": int(getattr(bruto, "status", 0) or 0),
+        "antes": _int(getattr(bruto, "antes", None), data.get("likes_before")),
+        "depois": _int(getattr(bruto, "depois", None), data.get("likes_after")),
+        "entrou": _int(getattr(bruto, "entrou", None), data.get("likes_sent")),
+        "nick": getattr(bruto, "nick", None) or data.get("player_nickname"),
+        "erro": getattr(bruto, "erro", None) or getattr(bruto, "error", None),
+        "incerto": bool(getattr(bruto, "incerto", False)),
+        "nao_configurado": bool(getattr(bruto, "nao_configurado", False)),
+        "credencial": bool(getattr(bruto, "credencial", False)),
+        "raw": data,
+    }
+
+
 async def deliver_likesystem_2k(
     bot: Bot,
     db: Database,
-    likesystem_api: LikeSystemApi,
+    kasane_etapas,
     order: dict,
     config=None,
 ) -> str:
-    """Envia 2.000 likes (500 por envio, em fila) e retorna o comprovante.
+    """Entrega pedido ANTIGO já pago do 2000 Likes avulso (removido da venda).
 
-    Idempotente: a transição paid/reserved -> sending é atômica, então
-    toque duplo, watcher e clique simultâneos nunca enviam duas vezes.
-    Falha definitiva devolve o valor integral ao saldo (uma vez, via
-    credit_wallet idempotente por pedido) e levanta Like2kFailure
-    "refunded". Falha incerta marca review, avisa os donos e levanta
-    Like2kFailure "review". O cliente nunca vê erro do provedor.
+    Caminho de produção: kasane POST /api/bottg/userbot2000,
+    chave de idempotência determinística por pedido. Pedido pago pendente
+    (awaiting_id/paid/reserved) não some nem duplica: a transição
+    paid/reserved -> sending é atômica e a kasane deduplica pela chave.
+    Falha provada devolve integral (parcial confirmado devolve só a parte
+    que faltou); incerto marca review e avisa os donos. O cliente nunca
+    vê erro do provedor.
+
+    Aceita também o objeto legado com send_likes/player_info (mocks e
+    testes antigos); produção injeta KasaneEtapasApi.
     """
     from decimal import Decimal
 
@@ -547,149 +579,156 @@ async def deliver_likesystem_2k(
 
     likes_before = None
     nickname = "Jogador"
-    try:
-        info_before = await likesystem_api.player_info(uid)
-        if info_before.ok and isinstance(info_before.data, dict):
-            basic = info_before.data.get("basicInfo") or {}
-            likes_before = basic.get("liked")
-            nickname = str(basic.get("nickname") or nickname)
-    except Exception:  # noqa: BLE001
-        pass
+    player_info = getattr(kasane_etapas, "player_info", None)
+    if callable(player_info):
+        try:
+            info_before = await player_info(uid)
+            if info_before.ok and isinstance(info_before.data, dict):
+                basic = info_before.data.get("basicInfo") or {}
+                likes_before = basic.get("liked")
+                nickname = str(basic.get("nickname") or nickname)
+        except Exception:  # noqa: BLE001
+            pass
 
-    result = await likesystem_api.send_likes(uid, amount=2000)
-
-    if not result.ok:
-        detail = str(result.data or result.error or "")[:1000]
-        logger.warning(
-            "2K falhou pedido=%s status=%s erro=%s",
-            order_id, result.status, result.error,
-        )
-        amount = Decimal(str(order.get("amount") or 0)).quantize(Decimal("0.01"))
-        if _failure_is_definite(result):
-            # Parcial confirmado (ex.: 1.000 de 2.000 e o painel travou):
-            # devolve só a parte que faltou, proporcional aos likes.
-            entregues = 0
-            if isinstance(result.data, dict):
-                try:
-                    entregues = max(0, min(2000, int(
-                        result.data.get("likes_sent") or 0)))
-                except (TypeError, ValueError):
-                    entregues = 0
-            if entregues > 0:
-                faltam = 2000 - entregues
-                refund = (amount * Decimal(faltam) / Decimal(2000)).quantize(
-                    Decimal("0.01"))
-                cents = int((refund * 100).to_integral_value())
-                new_balance = await db.credit_wallet(
-                    int(order["user_id"]),
-                    cents,
-                    order_id=order_id,
-                    description=(
-                        f"Estorno parcial do pedido #{order_id} "
-                        f"({entregues} de 2000 Likes entregues)"
-                    ),
-                )
-                await db.update_order_status(order_id, "partial", detail)
-                await db.decrement_stock(order["product_code"])
-                fmt = lambda v: f"{int(v):,}".replace(",", ".")  # noqa: E731
-                raise Like2kFailure(
-                    "refunded",
-                    "<b>Entrega parcial — 2000 LIKES</b>\n"
-                    "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"Pedido: <code>#{order_id}</code>\n"
-                    f"ID: <code>{uid}</code>\n"
-                    f"Likes entregues: <b>+{fmt(entregues)}</b>\n\n"
-                    "Não foi possível completar os 2.000 agora. "
-                    f"O valor proporcional aos {fmt(faltam)} likes que "
-                    f"faltaram, <b>R$ {format_price(refund)}</b>, foi "
-                    "devolvido ao seu saldo no bot.\n"
-                    f"Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>",
-                )
-            cents = int((amount * 100).to_integral_value())
-            new_balance = await db.credit_wallet(
-                int(order["user_id"]),
-                cents,
-                order_id=order_id,
-                description=f"Estorno do pedido #{order_id} (2000 Likes)",
-            )
-            await db.update_order_status(order_id, "refunded", detail)
-            if (
-                not likesystem_api.configured
-                or getattr(result, "nao_configurado", False)
-                or getattr(result, "credencial", False)
-            ):
-                await _alert_2k_admins(
-                    bot, config, order,
-                    "Usuário/senha do Like System ausentes ou recusados. "
-                    "Confira em Painel do dono > Chaves e URLs > "
-                    "Usuário Like System / Senha Like System.",
-                )
-            raise Like2kFailure(
-                "refunded",
-                "<b>Não foi possível enviar os 2.000 likes agora.</b>\n"
-                "━━━━━━━━━━━━━━━━━━━━\n"
-                f"Pedido: <code>#{order_id}</code>\n"
-                f"ID: <code>{uid}</code>\n\n"
-                f"O valor de <b>R$ {format_price(amount)}</b> foi devolvido "
-                "integralmente ao seu saldo no bot.\n"
-                f"Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>\n\n"
-                "Você pode tentar a compra de novo quando quiser.",
-            )
-        await db.update_order_status(order_id, "review", detail)
-        await _alert_2k_admins(bot, config, order, detail)
-        raise Like2kFailure(
-            "review",
-            "<b>Seu pedido ficou em análise.</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"Pedido: <code>#{order_id}</code>\n"
-            f"ID: <code>{uid}</code>\n\n"
-            "O envio não foi confirmado. Nossa equipe vai verificar e, "
-            "se os likes não tiverem sido entregues, o valor volta para "
-            "o seu saldo. Você será avisado aqui.",
-        )
-
-    data = result.data if isinstance(result.data, dict) else {}
-    nickname = str(data.get("player_nickname") or nickname)
-
-    likes_after = None
-    try:
-        info_after = await likesystem_api.player_info(uid)
-        if info_after.ok and isinstance(info_after.data, dict):
-            basic = info_after.data.get("basicInfo") or {}
-            likes_after = basic.get("liked")
-    except Exception:  # noqa: BLE001
-        pass
-
-    await db.update_order_status(order_id, "delivered", str(data)[:2000])
-    await db.decrement_stock(order["product_code"])
+    userbot2000 = getattr(kasane_etapas, "userbot2000", None)
+    if callable(userbot2000):
+        bruto = await userbot2000(uid, f"bottg2k-legado:{order_id}")
+    else:
+        bruto = await kasane_etapas.send_likes(uid, amount=2000)
+    result = _normaliza_2k_legado(bruto)
+    if result["antes"] is not None:
+        likes_before = result["antes"]
+    if result["nick"]:
+        nickname = str(result["nick"])
 
     def _fmt(value) -> str:
         return f"{int(value):,}".replace(",", ".")
 
-    lines = [
-        "<b>COMPROVANTE — 2000 LIKES</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"Nick: <b>{html.escape(nickname)}</b>",
-        f"ID: <code>{uid}</code>",
-        f"Pedido: <code>#{order_id}</code>",
-    ]
-    # Só números reais: medidos antes/depois ou informados na entrega.
-    if likes_before is not None:
-        lines.append(f"Likes antes: <b>{_fmt(likes_before)}</b>")
-    sent = None
-    if likes_before is not None and likes_after is not None:
-        sent = int(likes_after) - int(likes_before)
-    elif data.get("likes_sent") is not None:
-        try:
-            sent = int(data["likes_sent"])
-        except (TypeError, ValueError):
-            sent = None
-    if sent is not None:
-        lines.append(f"Likes enviados: <b>+{_fmt(sent)}</b>")
-    if likes_after is not None:
-        lines.append(f"Likes depois: <b>{_fmt(likes_after)}</b>")
-    lines += ["━━━━━━━━━━━━━━━━━━━━", "Pedido concluído. Obrigado pela compra!"]
-    return "\n".join(lines)
+    entregues = result["entrou"]
+    if entregues is None and likes_before is not None and result["depois"] is not None:
+        entregues = max(0, int(result["depois"]) - int(likes_before))
+    if entregues is not None:
+        entregues = max(0, min(2000, int(entregues)))
+
+    # Sucesso só com entrega medida completa; ok sem número = incerto.
+    if result["ok"] and entregues is not None and entregues >= 2000:
+        await db.update_order_status(
+            order_id, "delivered", str(result["raw"] or result)[:2000]
+        )
+        await db.decrement_stock(order["product_code"])
+        lines = [
+            "<b>COMPROVANTE — 2000 LIKES</b>",
+            "━━━━━━━━━━━━━━━━━━━━",
+            f"Nick: <b>{html.escape(nickname)}</b>",
+            f"ID: <code>{uid}</code>",
+            f"Pedido: <code>#{order_id}</code>",
+        ]
+        if likes_before is not None:
+            lines.append(f"Likes antes: <b>{_fmt(likes_before)}</b>")
+        lines.append(f"Likes enviados: <b>+{_fmt(entregues)}</b>")
+        depois = result["depois"]
+        if depois is None and likes_before is not None:
+            depois = int(likes_before) + entregues
+        if depois is not None:
+            lines.append(f"Likes depois: <b>{_fmt(depois)}</b>")
+        lines += ["━━━━━━━━━━━━━━━━━━━━", "Pedido concluído. Obrigado pela compra!"]
+        return "\n".join(lines)
+
+    detail = str(result["erro"] or result["raw"] or "")[:1000]
+    logger.warning(
+        "2K legado falhou pedido=%s status=%s erro=%s entrou=%s",
+        order_id, result["status"], result["erro"], entregues,
+    )
+    amount = Decimal(str(order.get("amount") or 0)).quantize(Decimal("0.01"))
+
+    class _Shim:
+        pass
+
+    shim = _Shim()
+    shim.incerto = result["incerto"] or (result["ok"] and entregues is None)
+    shim.status = result["status"]
+    if _failure_is_definite(shim) and not result["nao_configurado"] or result["nao_configurado"]:
+        # Parcial confirmado: devolve só a parte que faltou, proporcional.
+        if entregues:
+            faltam = 2000 - entregues
+            refund = (amount * Decimal(faltam) / Decimal(2000)).quantize(
+                Decimal("0.01"))
+            cents = int((refund * 100).to_integral_value())
+            new_balance = await db.credit_wallet(
+                int(order["user_id"]),
+                cents,
+                order_id=order_id,
+                description=(
+                    f"Estorno parcial do pedido #{order_id} "
+                    f"({entregues} de 2000 Likes entregues)"
+                ),
+            )
+            await db.update_order_status(order_id, "partial", detail)
+            await db.decrement_stock(order["product_code"])
+            if result["nao_configurado"]:
+                await _alert_2k_admins(
+                    bot, config, order,
+                    "Userbot 2.000 via kasane não configurado (nao_configurado). "
+                    "Confira BOTTG_SERVICE_KEY e a configuração na kasane.",
+                )
+            raise Like2kFailure(
+                "refunded",
+                "<b>Entrega parcial — 2000 LIKES</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"Pedido: <code>#{order_id}</code>\n"
+                f"ID: <code>{uid}</code>\n"
+                f"Likes entregues: <b>+{_fmt(entregues)}</b>\n\n"
+                "Não foi possível completar os 2.000 agora. "
+                f"O valor proporcional aos {_fmt(faltam)} likes que "
+                f"faltaram, <b>R$ {format_price(refund)}</b>, foi "
+                "devolvido ao seu saldo no bot.\n"
+                f"Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>",
+            )
+        cents = int((amount * 100).to_integral_value())
+        new_balance = await db.credit_wallet(
+            int(order["user_id"]),
+            cents,
+            order_id=order_id,
+            description=f"Estorno do pedido #{order_id} (2000 Likes)",
+        )
+        await db.update_order_status(order_id, "refunded", detail)
+        if (
+            not getattr(kasane_etapas, "configured", True)
+            or result["nao_configurado"]
+            or result["credencial"]
+        ):
+            await _alert_2k_admins(
+                bot, config, order,
+                "Userbot 2.000 via kasane não configurado ou recusado. "
+                "Confira BOTTG_SERVICE_KEY e a configuração na kasane.",
+            )
+        raise Like2kFailure(
+            "refunded",
+            "<b>Não foi possível enviar os 2.000 likes agora.</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"Pedido: <code>#{order_id}</code>\n"
+            f"ID: <code>{uid}</code>\n\n"
+            f"O valor de <b>R$ {format_price(amount)}</b> foi devolvido "
+            "integralmente ao seu saldo no bot.\n"
+            f"Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>\n\n"
+            "Você pode tentar a compra de novo quando quiser.",
+        )
+    await db.update_order_status(order_id, "review", detail)
+    await _alert_2k_admins(bot, config, order, detail)
+    raise Like2kFailure(
+        "review",
+        "<b>Seu pedido ficou em análise.</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"Pedido: <code>#{order_id}</code>\n"
+        f"ID: <code>{uid}</code>\n\n"
+        "O envio não foi confirmado. Nossa equipe vai verificar e, "
+        "se os likes não tiverem sido entregues, o valor volta para "
+        "o seu saldo. Você será avisado aqui.",
+    )
+
+
+# Nome claro do caminho legado (pedido antigo já pago).
+deliver_legado_2000 = deliver_likesystem_2k
 
 
 @router.callback_query(F.data.startswith("ls2k:now:"))
@@ -697,7 +736,7 @@ async def cb_ls2k_now(
     cb: CallbackQuery,
     db: Database,
     config: Config,
-    likesystem_api: LikeSystemApi,
+    kasane_etapas,
 ) -> None:
     await cb.answer()
     try:
@@ -720,7 +759,7 @@ async def cb_ls2k_now(
     sending = await cb.message.edit_text("Enviando 2.000 likes, só um instante...")
     try:
         receipt = await deliver_likesystem_2k(
-            cb.bot, db, likesystem_api, order, config
+            cb.bot, db, kasane_etapas, order, config
         )
     except Like2kFailure as exc:
         await sending.edit_text(exc.client_text, reply_markup=back_home())

@@ -60,24 +60,25 @@ def test_menu_comprar_estrutura_2220_destaque_e_voltar():
         {
             "autolike220": Decimal("0.60"),
             "autolike500": Decimal("2.00"),
+            "autolike720": Decimal("14.00"),
             "autolike2220": Decimal("14.00"),
-            "likes2k": Decimal("14.00"),
             "passe": Decimal("4.00"),
         },
     )
     structure = [[cb for _, cb in row] for row in rows(markup)]
     assert structure == [
         ["shop:auto220", "shop:auto500"],
-        ["shop:auto2220"],
-        ["shop:likes2k"],
-        ["nav:v2:passe", "kp:menu"],
-        ["shop:more"],
+        ["shop:auto720", "shop:auto2220"],
+        ["kp:cat:passe", "kp:menu"],
+        ["kp:menu"],
         ["shop:vip", "shop:rent"],
         ["shop:reseller"],
         ["nav:v2:home"],
     ]
     labels = [text for row in rows(markup) for text, _ in row]
+    assert "Auto Like 720 — R$ 14,00/dia" in labels
     assert "Auto Like 2220 — R$ 14,00/dia" in labels
+    assert not any("2000" in label for label in labels)
     assert "Auto Like 220 — R$ 0,60/dia" in labels
     assert "Diamantes e itens" in labels
     assert "Presentes e Snickers" in labels
@@ -90,15 +91,16 @@ def test_preco_fallback_por_item_nao_apaga_os_outros():
         "pt",
         {
             "autolike220": "preço-quebrado",
+            "autolike720": None,
             "autolike2220": Decimal("14.00"),
-            "likes2k": None,
             "passe": Decimal("4.00"),
         },
     )
     labels = [text for row in rows(markup) for text, _ in row]
     assert "Auto Like 220" in labels  # sem preço, mas o botão continua
     assert "Auto Like 2220 — R$ 14,00/dia" in labels
-    assert "2000 Likes" in labels
+    assert "Auto Like 720" in labels  # sem preço, mas o botão continua
+    assert not any("2000" in label for label in labels)
     assert "Passe de Elite — R$ 4,00" in labels
     # Sem dict de preços também monta.
     assert "shop:auto2220" in callbacks(products_menu("pt", None))
@@ -106,10 +108,10 @@ def test_preco_fallback_por_item_nao_apaga_os_outros():
 
 
 def test_hub_autolike_e_minha_conta_com_voltar():
-    hub = autolike_menu("pt", {"autolike2220": Decimal("14.00")})
+    hub = autolike_menu("pt", {"autolike720": Decimal("14.00"), "autolike2220": Decimal("14.00")})
     assert [[cb for _, cb in row] for row in rows(hub)] == [
         ["shop:auto220", "shop:auto500"],
-        ["shop:auto2220"],
+        ["shop:auto720", "shop:auto2220"],
         ["menu:my_sends"],
         ["nav:v2:home"],
     ]

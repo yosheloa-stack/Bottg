@@ -46,7 +46,6 @@ from app.produtos_loja import (
 )
 from app.services.kasane_products import TIPOS, KasaneProductsApi, KasaneUnavailable
 from app.services.likes import LikesApi
-from app.services.likesystem import LikeSystemApi
 from app.services.passe import PasseApi
 from app.services.payments import MercadoPagoGateway
 from app.services.support_ai import SquareCloudAI
@@ -66,8 +65,6 @@ OWNER_SETTING_LABELS = {
     "PASSE_API_KEY": "Passe API Key",
     "MERCADOPAGO_ACCESS_TOKEN": "Mercado Pago Access Token",
     "SQUARECLOUD_AI_KEY": "Square Cloud AI Key (suporte)",
-    "LS_USUARIO": "Usuário Like System",
-    "LS_SENHA": "Senha Like System",
 }
 
 
@@ -86,6 +83,9 @@ PRODUCT_ALIASES = {
     "500": "autolike500",
     "auto500": "autolike500",
     "autolike500": "autolike500",
+    "720": "autolike720",
+    "auto720": "autolike720",
+    "autolike720": "autolike720",
     "2220": "autolike2220",
     "auto2220": "autolike2220",
     "autolike2220": "autolike2220",
@@ -251,12 +251,20 @@ async def cmd_set_price_direct(
     if len(parts) < 3:
         await message.reply(
             "Use: <code>/preco 220 0,60</code>\n"
-            "Produtos: <code>220</code>, <code>500</code>, <code>passe</code>, "
+            "Produtos: <code>220</code>, <code>500</code>, <code>720</code>, "
+            "<code>2220</code>, <code>passe</code>, "
             "<code>revenda</code>, <code>aluguel</code>, <code>vip</code>, "
             "<code>likes</code>, <code>snickers</code> ou <code>dima620</code> (diamantes)."
         )
         return
     code = _resolve_product_code(parts[1])
+    if code == "likes2k":
+        await message.reply(
+            "<b>2000 Likes avulso foi removido da venda.</b>\n"
+            "Preço não alterado. Planos atuais: <code>/preco 720 14,00</code> "
+            "e <code>/preco 2220 14,00</code>."
+        )
+        return
     value = _parse_price(parts[2])
     if value is None:
         await message.reply("Preço inválido.")
@@ -430,6 +438,9 @@ async def cmd_set_stock_direct(
         )
         return
     code = _resolve_product_code(parts[1])
+    if code == "likes2k":
+        await message.reply("<b>2000 Likes avulso foi removido da venda.</b>")
+        return
     if code not in config.products:
         await message.reply("Produto inválido.")
         return
@@ -473,8 +484,8 @@ async def cmd_products_status(
     for code in (
         "autolike220",
         "autolike500",
+        "autolike720",
         "autolike2220",
-        "likes2k",
         "passe",
         "reseller_access",
         "bot_rental",
@@ -546,11 +557,13 @@ async def cmd_setkey(
     likes_api: LikesApi,
     autosystem_likes_api: AutoSystemLikesApi,
     ffhub_shop: FFHubShopApi,
-    likesystem_api: LikeSystemApi,
     passe: PasseApi,
     gateway: MercadoPagoGateway,
     support_ai: SquareCloudAI,
     hublike_api: HublikeApi,
+    kasane_produtos=None,
+    reserva_kasane=None,
+    kasane_etapas=None,
 ) -> None:
     if not message.from_user or not _is_admin(message.from_user.id, config):
         return
@@ -566,8 +579,7 @@ async def cmd_setkey(
             "Use no privado:\n"
             "<code>/setkey ffhub SUA_CHAVE</code>\n"
             "<code>/setkey autosystem SUA_CHAVE</code>\n"
-            "<code>/setkey ls_usuario USUARIO</code>\n"
-            "<code>/setkey ls_senha SENHA</code>\n"
+            "<code>/setkey bottg CHAVE_SERVICO_KASANE</code>\n"
             "<code>/setkey mp ACCESS_TOKEN</code>\n"
             "<code>/setkey passe SUA_CHAVE</code>\n"
             "<code>/setkey ia SUA_CHAVE</code>\n"
@@ -585,8 +597,8 @@ async def cmd_setkey(
         "mercadopago": "MERCADOPAGO_ACCESS_TOKEN",
         "passe": "PASSE_API_KEY",
         "likes": "LIKES_API_KEY",
-        "ls_usuario": "LS_USUARIO",
-        "ls_senha": "LS_SENHA",
+        "bottg": "BOTTG_SERVICE_KEY",
+        "kasane_url": "KASANE_URL",
         "ia": "SQUARECLOUD_AI_KEY",
         "ai": "SQUARECLOUD_AI_KEY",
         "hublike": "HUBLIKE_URL",
@@ -621,10 +633,25 @@ async def cmd_setkey(
         passe._key = value
     elif key == "LIKES_API_KEY":
         likes_api._key = value
-    elif key == "LS_USUARIO":
-        likesystem_api.set_usuario(value)
-    elif key == "LS_SENHA":
-        likesystem_api.set_senha(value)
+    elif key in {"BOTTG_SERVICE_KEY", "KASANE_URL"}:
+        # Aplica na hora em todos os clientes kasane (loja + etapas
+        # 720/2220): disponibilidade passa a valer sem reiniciar.
+        for api in (kasane_produtos, reserva_kasane, kasane_etapas):
+            if api is None:
+                continue
+            if key == "BOTTG_SERVICE_KEY":
+                if hasattr(api, "set_key"):
+                    api.set_key(value)
+                else:
+                    api._key = value
+            else:
+                if hasattr(api, "set_base"):
+                    api.set_base(value)
+                else:
+                    api._base = value.rstrip("/")
+            if hasattr(api, "_cache"):
+                api._cache = []
+                api._cache_at = 0.0
     elif key == "SQUARECLOUD_AI_KEY":
         support_ai._key = value
     elif key == "HUBLIKE_URL":

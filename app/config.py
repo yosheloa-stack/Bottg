@@ -64,9 +64,6 @@ class Config:
     passe_api_key: str
     ffhub_base_url: str
     ffhub_api_key: str
-    likesystem_base_url: str
-    ls_usuario: str
-    ls_senha: str
     kasane_url: str
     bottg_service_key: str
     default_region: str
@@ -107,16 +104,20 @@ class Config:
 def load_config() -> Config:
     price_passe = Decimal(_get("PRICE_PASSE", "4.00"))
     price_autolike220_day = Decimal(_get("PRICE_AUTOLIKE220_DAY", "0.60"))
-    price_autolike500_day = Decimal(_get("PRICE_AUTOLIKE500_DAY", "0.00"))
+    # Zero-configuração (Yosh 2026-12-15 20:28): produto não nasce
+    # indisponível por preço 0. Padrões editáveis no painel; preço já
+    # definido no banco (>0) nunca é sobrescrito (ver catalog.py).
+    price_autolike500_day = Decimal(_get("PRICE_AUTOLIKE500_DAY", "2.00"))
     price_autolike2220_day = Decimal(_get("PRICE_AUTOLIKE2220_DAY", "14.00"))
-    price_reseller_access = Decimal(_get("PRICE_RESELLER_ACCESS", "0.00"))
-    price_bot_rental = Decimal(_get("PRICE_BOT_RENTAL_30D", "0.00"))
-    price_vip = Decimal(_get("PRICE_VIP_30D", "0.00"))
+    price_autolike720_day = Decimal(_get("PRICE_AUTOLIKE720_DAY", "14.00"))
+    price_reseller_access = Decimal(_get("PRICE_RESELLER_ACCESS", "50.00"))
+    price_bot_rental = Decimal(_get("PRICE_BOT_RENTAL_30D", "20.00"))
+    price_vip = Decimal(_get("PRICE_VIP_30D", "15.00"))
     price_likes2k = Decimal(_get("PRICE_LIKES2K", "0.00"))
-    price_like2_single = Decimal(_get("PRICE_LIKE2_SINGLE", "0.00"))
-    price_like2_7d = Decimal(_get("PRICE_LIKE2_7D", "0.00"))
-    price_like2_15d = Decimal(_get("PRICE_LIKE2_15D", "0.00"))
-    price_like2_30d = Decimal(_get("PRICE_LIKE2_30D", "0.00"))
+    price_like2_single = Decimal(_get("PRICE_LIKE2_SINGLE", "2.00"))
+    price_like2_7d = Decimal(_get("PRICE_LIKE2_7D", "12.00"))
+    price_like2_15d = Decimal(_get("PRICE_LIKE2_15D", "25.00"))
+    price_like2_30d = Decimal(_get("PRICE_LIKE2_30D", "45.00"))
 
     # /like promete e envia 220. Não lê LIKES_QUANTITY do ambiente para evitar
     # uma variável antiga da Square (ex.: 100/200) sobrescrever o envio atual.
@@ -164,6 +165,21 @@ def load_config() -> Config:
             price=price_autolike2220_day,
             delivery="autolike2220",
         ),
+        "autolike720": Product(
+            code="autolike720",
+            title="Auto Like 720",
+            description=(
+                "Receba <b>720 likes por dia</b>, com envio diário às "
+                "<b>13:01</b> (horário de Brasília). Você escolhe de 1 a 90 dias "
+                "e acompanha cada envio em Meus envios."
+            ),
+            price=price_autolike720_day,
+            delivery="autolike720",
+        ),
+        # REMOVIDO da venda (2026-12-15): fora do menu/catálogo/checkout.
+        # A definição fica só para pedidos antigos já pagos não sumirem:
+        # awaiting_id/paid/reserved continuam entregando (via kasane
+        # userbot2000) e o histórico segue legível.
         "likes2k": Product(
             code="likes2k",
             title="2000 Likes",
@@ -278,9 +294,16 @@ def load_config() -> Config:
                 "Resgate do código Snickers na sua conta usando o "
                 "<b>token Rewards</b>."
             ),
-            price=Decimal(_get("PRICE_SNICKERS", "0.00")),
+            price=Decimal(_get("PRICE_SNICKERS", "5.00")),
             delivery="api_snickers",
         ),
+    }
+    # Preços unificados de diamantes já usados nos sistemas do Yosh;
+    # 2290 sem referência conhecida: proporcional entre 2120 e 4360.
+    _preco_dima_padrao = {
+        200: "8.50", 620: "20.00", 930: "33.00", 1040: "36.00",
+        2120: "68.00", 2290: "72.00", 4360: "135.00", 5300: "169.00",
+        9800: "290.00", 11200: "295.00", 22400: "595.00",
     }
     for qty in DIAMOND_PACKS:
         code = diamond_code(qty)
@@ -291,7 +314,7 @@ def load_config() -> Config:
                 f"Recarga de <b>{qty:,} diamantes</b> usando o "
                 "<b>token Rewards</b> da sua conta."
             ).replace(",", "."),
-            price=Decimal(_get(f"PRICE_DIAMONDS_{qty}", "0.00")),
+            price=Decimal(_get(f"PRICE_DIAMONDS_{qty}", _preco_dima_padrao.get(qty, "10.00"))),
             delivery="api_diamonds",
             days=0,
         )
@@ -313,11 +336,6 @@ def load_config() -> Config:
         passe_api_key=_get("PASSE_API_KEY", ""),
         ffhub_base_url=_get("FFHUB_BASE_URL", "https://ffhub-shop.shardweb.app"),
         ffhub_api_key=_get("FFHUB_API_KEY", ""),
-        likesystem_base_url=_get(
-            "LS_BASE", _get("LIKESYSTEM_BASE_URL", "https://likesystem.squareweb.app")
-        ),
-        ls_usuario=_get("LS_USUARIO", ""),
-        ls_senha=_get("LS_SENHA", ""),
         kasane_url=_get("KASANE_URL", "https://autolikesystem.com.br"),
         bottg_service_key=_get("BOTTG_SERVICE_KEY", ""),
         default_region=_get("DEFAULT_REGION", "BR"),

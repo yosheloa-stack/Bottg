@@ -76,14 +76,15 @@ def _back_more() -> list[InlineKeyboardButton]:
 # Menu principal dos produtos extras
 # ---------------------------------------------------------------------------
 def more_menu() -> InlineKeyboardMarkup:
-    # Diamantes têm entrada única na Loja de produtos (kp:menu).
+    # Presentes/Snickers/Diamantes/Passe vendem pela Loja de produtos
+    # kasane (kp:menu). O caminho legado local saiu da venda; pedidos
+    # antigos preservados.
     kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(text="Presentes e itens", callback_data="kp:menu"))
     kb.row(
-        InlineKeyboardButton(text="Presentes", callback_data="xs:gifts"),
-        InlineKeyboardButton(text="Snickers", callback_data="xs:snickers"),
+        InlineKeyboardButton(text="Passe de Elite", callback_data="kp:cat:passe"),
+        InlineKeyboardButton(text="Diamantes", callback_data="kp:cat:dima"),
     )
-    kb.row(InlineKeyboardButton(text="Likes (envio único)", callback_data="xs:likes"))
-    kb.row(InlineKeyboardButton(text="Diamantes e itens", callback_data="kp:menu"))
     kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data="menu:products"))
     return kb.as_markup()
 
@@ -91,11 +92,9 @@ def more_menu() -> InlineKeyboardMarkup:
 MORE_TEXT = (
     "<b>PRESENTES E SNICKERS</b>\n"
     "━━━━━━━━━━━━━━━━━━━━\n"
-    "<b>Presentes</b> — itens enviados direto para o ID informado\n"
-    "<b>Snickers</b> — resgate pelo token da conta\n"
-    "<b>Likes (envio único)</b> — um envio de likes na hora\n\n"
-    "Diamantes e itens da loja ficam em <b>Diamantes e itens</b>.\n"
-    "Pagamento por Pix ou saldo. Escolha uma opção:"
+    "Presentes, Snickers, Passe e Diamantes ficam na "
+    "<b>Loja de produtos</b>, com pagamento por Pix ou saldo.\n\n"
+    "Escolha uma opção:"
 )
 
 

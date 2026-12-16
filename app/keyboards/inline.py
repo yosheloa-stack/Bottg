@@ -66,8 +66,7 @@ def products_menu(
     """Tela Comprar: categorias claras, preço no botão quando houver.
 
     [Auto Like 220] [Auto Like 500]
-    [Auto Like 2220]            (destaque, linha cheia)
-    [2000 Likes]
+    [Auto Like 720] [Auto Like 2220]   (destaque)
     [Passe de Elite] [Diamantes e itens]
     [Presentes e Snickers]
     [VIP] [Alugar bot]
@@ -88,24 +87,22 @@ def products_menu(
     )
     kb.row(
         InlineKeyboardButton(
+            text=_with_price(t(lang, "btn_auto720"), prices, "autolike720", per_day),
+            callback_data="shop:auto720",
+        ),
+        InlineKeyboardButton(
             text=_with_price(t(lang, "btn_auto2220"), prices, "autolike2220", per_day),
             callback_data="shop:auto2220",
-        )
-    )
-    kb.row(
-        InlineKeyboardButton(
-            text=_with_price(t(lang, "btn_likes2k"), prices, "likes2k"),
-            callback_data="shop:likes2k",
-        )
+        ),
     )
     kb.row(
         InlineKeyboardButton(
             text=_with_price(t(lang, "btn_passe"), prices, "passe"),
-            callback_data="nav:v2:passe",
+            callback_data="kp:cat:passe",
         ),
         InlineKeyboardButton(text=t(lang, "btn_diamonds"), callback_data="kp:menu"),
     )
-    kb.row(InlineKeyboardButton(text=t(lang, "btn_more"), callback_data="shop:more"))
+    kb.row(InlineKeyboardButton(text=t(lang, "btn_more"), callback_data="kp:menu"))
     kb.row(
         InlineKeyboardButton(text=t(lang, "btn_vip_short"), callback_data="shop:vip"),
         InlineKeyboardButton(
@@ -126,7 +123,7 @@ def products_menu(
 def autolike_menu(
     lang: str = DEFAULT_LANG, prices: dict | None = None
 ) -> InlineKeyboardMarkup:
-    """Tela Auto Like (entrada da home): os três planos + Meus envios."""
+    """Tela Auto Like (entrada da home): 220/500/720/2220 + Meus envios."""
     per_day = t(lang, "per_day")
     kb = InlineKeyboardBuilder()
     kb.row(
@@ -141,9 +138,13 @@ def autolike_menu(
     )
     kb.row(
         InlineKeyboardButton(
+            text=_with_price(t(lang, "btn_auto720"), prices, "autolike720", per_day),
+            callback_data="shop:auto720",
+        ),
+        InlineKeyboardButton(
             text=_with_price(t(lang, "btn_auto2220"), prices, "autolike2220", per_day),
             callback_data="shop:auto2220",
-        )
+        ),
     )
     kb.row(
         InlineKeyboardButton(text=t(lang, "btn_my_sends"), callback_data="menu:my_sends")
@@ -182,6 +183,7 @@ _AUTOLIKE_BACK = {
     "autolike220": "menu:autolike",
     "autolike500": "menu:autolike",
     "autolike2220": "menu:autolike",
+    "autolike720": "menu:autolike",
 }
 
 
@@ -283,10 +285,11 @@ def reseller_area_menu(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=t(lang, "btn_auto500"), callback_data="shop:auto500"),
     )
     kb.row(
-        InlineKeyboardButton(text=t(lang, "btn_auto2220"), callback_data="shop:auto2220")
+        InlineKeyboardButton(text=t(lang, "btn_auto720"), callback_data="shop:auto720"),
+        InlineKeyboardButton(text=t(lang, "btn_auto2220"), callback_data="shop:auto2220"),
     )
     kb.row(
-        InlineKeyboardButton(text=t(lang, "btn_passe"), callback_data="nav:v2:passe"),
+        InlineKeyboardButton(text=t(lang, "btn_passe"), callback_data="kp:cat:passe"),
         InlineKeyboardButton(text=t(lang, "btn_rent"), callback_data="shop:rent"),
     )
     kb.row(

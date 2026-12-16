@@ -35,14 +35,14 @@ from app.delivery import DeliveryService
 from app.handlers import register_handlers
 from app.outgoing import OutgoingTextMiddleware, UserLanguageMiddleware
 from app.services.autolike import AutoLikeApi
-from app.services.autosystem_likes import AutoSystemLikesApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import LikesApi
-from app.services.likesystem import LikeSystemApi
 from app.handlers.paid_autolike import Like2kFailure, deliver_likesystem_2k
 from app.services.hublike import HublikeApi
 from app.services.kasane_products import KasaneProductsApi
 from app.services.autolike2220 import Orquestrador2220
+from app.services.autolike720 import Orquestrador720
+from app.services.kasane_etapas import Kasane220Api, Kasane500Api, KasaneEtapasApi
 from app.services.reserva_kasane import ReservaKasaneApi
 from app.produtos_loja import sweep_interrupted_orders
 from app.services.passe import PasseApi
@@ -146,9 +146,9 @@ async def handle_autolike_no_delivery(
 async def watch_ffhub_autolikes(
     bot: Bot,
     db: Database,
-    ffhub_shop: FFHubShopApi,
+    ffhub_shop,
 ) -> None:
-    """Executa os envios diários das assinaturas Auto-Like Premium."""
+    """Auto Like 500 diário via kasane ffhub500 (~500-1.000 medido)."""
     while True:
         if not ffhub_shop.configured:
             await asyncio.sleep(10)
@@ -165,7 +165,16 @@ async def watch_ffhub_autolikes(
                 # evita repetir imediatamente e gastar saldo duas vezes.
                 await db.reserve_ffhub_autolike_attempt(sub_id)
 
-                result = await ffhub_shop.send_paid_likes(str(sub["game_id"]))
+                _chave500 = (
+                    f"bottg500:{sub_id}:"
+                    f"{datetime.now(BRAZIL_TZ).date().isoformat()}"
+                )
+                try:
+                    result = await ffhub_shop.send_paid_likes(
+                        str(sub["game_id"]), chave_idempotencia=_chave500
+                    )
+                except TypeError:
+                    result = await ffhub_shop.send_paid_likes(str(sub["game_id"]))
                 if not result.ok:
                     logger.warning(
                         "FFHub Auto-Like falhou | sub=%s uid=%s status=%s error=%s",
@@ -356,9 +365,9 @@ async def watch_ffhub_autolikes(
 async def watch_autosystem_autolikes(
     bot: Bot,
     db: Database,
-    autosystem_likes_api: AutoSystemLikesApi,
+    autosystem_likes_api,
 ) -> None:
-    """Executa o Auto Like 220 diário sempre na janela das 04:10."""
+    """Auto Like 220 diário (04:10) via kasane freefirelikes220."""
     while True:
         if not autosystem_likes_api.enabled:
             await asyncio.sleep(10)
@@ -373,11 +382,23 @@ async def watch_autosystem_autolikes(
                     continue
                 await db.reserve_ffhub_autolike_attempt(sub_id)
 
-                result = await autosystem_likes_api.send_like(
-                    str(sub["game_id"]),
-                    quantity=220,
-                    region=str(sub.get("region") or "BR"),
+                _chave220 = (
+                    f"bottg220:{sub_id}:"
+                    f"{datetime.now(BRAZIL_TZ).date().isoformat()}"
                 )
+                try:
+                    result = await autosystem_likes_api.send_like(
+                        str(sub["game_id"]),
+                        quantity=220,
+                        region=str(sub.get("region") or "BR"),
+                        chave_idempotencia=_chave220,
+                    )
+                except TypeError:
+                    result = await autosystem_likes_api.send_like(
+                        str(sub["game_id"]),
+                        quantity=220,
+                        region=str(sub.get("region") or "BR"),
+                    )
                 if not result.ok:
                     logger.warning(
                         "AutoSystem Auto Like 220 falhou | sub=%s uid=%s status=%s error=%s",
@@ -512,13 +533,16 @@ async def watch_autosystem_autolikes(
         await asyncio.sleep(10)
 
 
-async def watch_likesystem_reserved(
+async def watch_legado_2000_reserved(
     bot: Bot,
     db: Database,
-    likesystem_api: LikeSystemApi,
+    kasane_etapas: KasaneEtapasApi,
     config=None,
 ) -> None:
-    """Envia pedidos reservados de 2000 likes a partir das 04:10 BRT.
+    """Envia pedidos ANTIGOS reservados de 2000 likes a partir das 04:10 BRT.
+
+    O produto avulso foi removido da venda; isto só entrega pedido já
+    pago reservado, via kasane userbot2000.
 
     Catch-up: se o bot estava fora ou o lote estourou a janela, o restante
     sai na sequência (serial), nunca espera o dia seguinte em silêncio.
@@ -539,7 +563,7 @@ async def watch_likesystem_reserved(
                     continue
                 try:
                     receipt = await deliver_likesystem_2k(
-                        bot, db, likesystem_api, order, config,
+                        bot, db, kasane_etapas, order, config,
                     )
                     await bot.send_message(int(order["user_id"]), receipt)
                 except Like2kFailure as exc:
@@ -565,29 +589,42 @@ async def watch_likesystem_reserved(
         await asyncio.sleep(30)
 
 
+# Nome histórico do watcher do 2K reservado.
+watch_likesystem_reserved = watch_legado_2000_reserved
 
-async def watch_autolike2220(bot: Bot, db: Database, orquestrador) -> None:
-    """Rodada Auto Like 2220 às 13:01 BRT, serial, um ID por vez.
+
+async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestrador720=None) -> None:
+    """Rodada Auto Like 720/2220 às 13:01 BRT, serial, um ID por vez.
 
     Catch-up no mesmo dia: assinatura devida (next_send_at vencido) roda
     quando o bot voltar; a tabela de tentativas UNIQUE(assinatura, data)
     garante que o mesmo dia nunca envia duas vezes. Depois da rodada,
-    next_send_at avança pra amanhã 13:01 também sem desconto.
+    next_send_at avança pra amanhã 13:01 também sem desconto. Os dois
+    planos dividem a mesma fila serial (nunca dois envios ao mesmo tempo).
     """
-    from app.database.db import next_autolike2220_send_epoch
-
     while True:
         try:
-            due = await db.due_autolike2220(limit=50)
-            for sub in due:
+            fila = []
+            for sub in await db.due_autolike2220(limit=50):
+                fila.append((int(sub.get("next_send_at") or 0), int(sub["id"]), "2220", sub))
+            if orquestrador720 is not None:
+                for sub in await db.due_autolike720(limit=50):
+                    fila.append((int(sub.get("next_send_at") or 0), int(sub["id"]), "720", sub))
+            fila.sort(key=lambda item: (item[0], item[1]))
+            for _due, _sub_id, plano, sub in fila:
                 if not await db.is_autolike_active(int(sub["id"])):
                     continue
+                orquestrador = orquestrador720 if plano == "720" else orquestrador2220
+                finish = (
+                    db.finish_autolike720_day if plano == "720"
+                    else db.finish_autolike2220_day
+                )
                 resultados = await orquestrador.executar_rodada([sub])
                 resultado = resultados[0] if resultados else None
                 if resultado is not None and not resultado.dia_descontado:
                     # Gate/falha/análise: dia não descontado, próxima
                     # tentativa amanhã 13:01 (não repica o dia todo).
-                    await db.finish_autolike2220_day(
+                    await finish(
                         int(sub["id"]),
                         dia_descontado=False,
                         result_text=str(resultado.to_dict()),
@@ -603,13 +640,18 @@ async def watch_autolike2220(bot: Bot, db: Database, orquestrador) -> None:
                             int(updated["order_id"]), "delivered"
                         )
         except Exception:  # noqa: BLE001
-            logger.exception("Erro no agendador Auto Like 2220")
+            logger.exception("Erro no agendador Auto Like 720/2220")
         await asyncio.sleep(30)
+
+
+async def watch_autolike2220(bot: Bot, db: Database, orquestrador) -> None:
+    """Compat: rodada só do 2220 (produção usa watch_autolike1301)."""
+    await watch_autolike1301(bot, db, orquestrador, None)
 
 
 async def main() -> None:
     config = load_config()
-    logger.info("AURORA_BUILD=BOTTG_2220_MENU_MP_2026_12_15")
+    logger.info("AURORA_BUILD=BOTTG_720_2220_USERBOT_ZERO_CONFIG_2026_12_15")
     logger.info("BOTTG_PRODUTOS=kasane-loja-v1")
 
     bot = Bot(
@@ -673,22 +715,16 @@ async def main() -> None:
         private_setting("LIKES_API_KEY", config.likes_api_key),
         config.likes_quantity,
     )
-    autosystem_likes_api = AutoSystemLikesApi(
-        config.autosystem_base_url,
-        private_setting("AUTOSYSTEM_API_KEY", config.autosystem_api_key),
-        config.likes_quantity,
-        config.default_region,
-    )
+    # Auto Like 220 + /like 220 e Auto Like 500 saem pela kasane
+    # (freefirelikes220 / ffhub500, chaves lá). Nenhuma chave local de
+    # provedor (AUTOSYSTEM_API_KEY/FFHUB_API_KEY) é exigida pra vender
+    # ou entregar; ffhub_shop local fica só pra diagnóstico legado.
+    autosystem_likes_api = None  # substituído abaixo por Kasane220Api
+    kasane500_api = None  # substituído abaixo por Kasane500Api
     ffhub_shop = FFHubShopApi(
         config.ffhub_base_url,
         private_setting("FFHUB_API_KEY", config.ffhub_api_key),
     )
-    likesystem_api = LikeSystemApi(
-        config.likesystem_base_url,
-        private_setting("LS_USUARIO", config.ls_usuario),
-        private_setting("LS_SENHA", config.ls_senha),
-    )
-
     kasane_produtos = KasaneProductsApi(
         private_setting("KASANE_URL", config.kasane_url),
         private_setting("BOTTG_SERVICE_KEY", config.bottg_service_key),
@@ -698,14 +734,23 @@ async def main() -> None:
     else:
         logger.warning("Loja de produtos kasane sem BOTTG_SERVICE_KEY: Produtos indisponível.")
 
-    # Auto Like 2220: primeira etapa pela kasane (chave de serviço que o
-    # Bottg já tem), segunda pelo Like System. Nenhuma chave nova.
+    # Auto Like 720/2220: TODAS as etapas pela kasane (2220: Reserva 220
+    # gate -> userbot2000/FFD VIP; 720: Scarpe 500 -> FreeFireLikes 220)
+    # com a service key que o Bottg já tem. Sessão do userbot e
+    # usuário/senha do painel Scarpe ficam na kasane; o Bottg não
+    # precisa de nenhuma credencial local de provedor.
     reserva_kasane = ReservaKasaneApi(
         private_setting("KASANE_URL", config.kasane_url),
         private_setting("BOTTG_SERVICE_KEY", config.bottg_service_key),
     )
+    kasane_etapas = KasaneEtapasApi(
+        private_setting("KASANE_URL", config.kasane_url),
+        private_setting("BOTTG_SERVICE_KEY", config.bottg_service_key),
+    )
+    autosystem_likes_api = Kasane220Api(kasane_etapas)
+    kasane500_api = Kasane500Api(kasane_etapas)
 
-    async def _notify_2220_client(assinatura, texto, resultado) -> None:
+    async def _notify_1301_client(assinatura, texto, resultado) -> None:
         chat_id = assinatura.get("notify_chat_id") or assinatura.get("user_id")
         kwargs = {}
         if assinatura.get("notify_thread_id") is not None:
@@ -713,63 +758,71 @@ async def main() -> None:
         try:
             await bot.send_message(int(chat_id), texto, **kwargs)
         except Exception:  # noqa: BLE001
-            logger.exception("Falha ao avisar cliente 2220 sub=%s", assinatura.get("id"))
+            logger.exception(
+                "Falha ao avisar cliente 720/2220 sub=%s", assinatura.get("id")
+            )
 
-    async def _notify_2220_owner(texto, resultado) -> None:
+    async def _notify_1301_owner(texto, resultado) -> None:
         for admin_id in config.admin_ids:
             try:
                 await bot.send_message(int(admin_id), texto)
             except Exception:  # noqa: BLE001
                 pass
 
-    async def _aplicar_dia_2220(assinatura, resultado) -> int:
-        updated = await db.finish_autolike2220_day(
-            int(assinatura["id"]),
-            dia_descontado=True,
-            result_text=str(resultado.to_dict()),
-            nickname=resultado.nick,
-            likes_before=resultado.antes,
-            likes_after=resultado.depois,
-            likes_sent=int(resultado.total or 0),
-        )
-        if not updated:
-            return 0
-        return max(0, int(updated["days_total"]) - int(updated["sends_done"]))
+    def _aplicar_dia_1301(finish):
+        async def _aplicar(assinatura, resultado) -> int:
+            updated = await finish(
+                int(assinatura["id"]),
+                dia_descontado=True,
+                result_text=str(resultado.to_dict()),
+                nickname=resultado.nick,
+                likes_before=resultado.antes,
+                likes_after=resultado.depois,
+                likes_sent=int(resultado.total or 0),
+            )
+            if not updated:
+                return 0
+            return max(0, int(updated["days_total"]) - int(updated["sends_done"]))
 
-    async def _perfil_2220(game_id: str):
-        info = await likesystem_api.player_info(str(game_id))
-        if info.ok and isinstance(info.data, dict):
-            basic = info.data.get("basicInfo") or {}
-            return {"nick": basic.get("nickname"), "likes": basic.get("liked")}
-        return None
+        return _aplicar
 
     autolike2220 = Orquestrador2220(
         db.db,
         reserva_fn=reserva_kasane.enviar220,
-        scarpe_fn=lambda gid, qtd: likesystem_api.send_likes(gid, amount=qtd),
-        notify_client=_notify_2220_client,
-        notify_owner=_notify_2220_owner,
-        aplicar_dia=_aplicar_dia_2220,
-        perfil_fn=_perfil_2220,
+        userbot_fn=kasane_etapas.userbot2000,
+        notify_client=_notify_1301_client,
+        notify_owner=_notify_1301_owner,
+        aplicar_dia=_aplicar_dia_1301(db.finish_autolike2220_day),
     )
-    if reserva_kasane.configured and likesystem_api.configured:
-        logger.info("Auto Like 2220 configurado (rodada 13:01 BRT).")
+    autolike720 = Orquestrador720(
+        db.db,
+        scarpe_fn=kasane_etapas.scarpe,
+        ffl_fn=kasane_etapas.freefirelikes220,
+        notify_client=_notify_1301_client,
+        notify_owner=_notify_1301_owner,
+        aplicar_dia=_aplicar_dia_1301(db.finish_autolike720_day),
+    )
+    if kasane_etapas.configured:
+        logger.info("Auto Like 720/2220 configurados via kasane (rodada 13:01 BRT).")
     else:
         logger.warning(
-            "Auto Like 2220 indisponível: falta %s.",
-            "chave de serviço da kasane" if not reserva_kasane.configured
-            else "usuário/senha Like System",
+            "Auto Like 720/2220 indisponíveis: falta a chave de serviço "
+            "da kasane (BOTTG_SERVICE_KEY)."
         )
-    for tentativa in getattr(db, "tentativas_2220_analise", []):
-        await _notify_2220_owner(
-            "<b>Auto Like 2220 em análise</b>\n\n"
-            f"Assinatura: <code>{tentativa.get('subscription_id')}</code>\n"
-            f"ID: <code>{tentativa.get('game_id')}</code>\n"
-            f"Data: {tentativa.get('data_brt')}\n"
-            "Envio interrompido por restart: conferir o perfil antes de "
-            "qualquer nova tentativa. O dia não foi descontado.",
-            None,
-        )
+    for plano, tentativas in (
+        ("2220", getattr(db, "tentativas_2220_analise", [])),
+        ("720", getattr(db, "tentativas_720_analise", [])),
+    ):
+        for tentativa in tentativas:
+            await _notify_1301_owner(
+                f"<b>Auto Like {plano} em análise</b>\n\n"
+                f"Assinatura: <code>{tentativa.get('subscription_id')}</code>\n"
+                f"ID: <code>{tentativa.get('game_id')}</code>\n"
+                f"Data: {tentativa.get('data_brt')}\n"
+                "Envio interrompido por restart: conferir o perfil antes de "
+                "qualquer nova tentativa. O dia não foi descontado.",
+                None,
+            )
 
     hublike_api = HublikeApi(
         private_setting("HUBLIKE_URL", os.getenv("HUBLIKE_URL", "")),
@@ -824,8 +877,10 @@ async def main() -> None:
     dp["autolike"] = autolike
     dp["likes_api"] = likes_api
     dp["autosystem_likes_api"] = autosystem_likes_api
+    dp["kasane220_api"] = autosystem_likes_api
+    dp["kasane500_api"] = kasane500_api
     dp["ffhub_shop"] = ffhub_shop
-    dp["likesystem_api"] = likesystem_api
+    dp["kasane_etapas"] = kasane_etapas
     dp["passe"] = passe
     dp["gateway"] = gateway
     dp["delivery"] = delivery
@@ -834,10 +889,30 @@ async def main() -> None:
     dp["kasane_produtos"] = kasane_produtos
     dp["reserva_kasane"] = reserva_kasane
     dp["autolike2220"] = autolike2220
+    dp["autolike720"] = autolike720
     dp["support_ai"] = support_ai
     dp["support_agent"] = support_agent
 
     register_handlers(dp)
+
+    # Zero-configuração: tabela resumida no boot, produto -> disponível
+    # ou motivo exato (sem segredo). O dono vê o mesmo no diagnóstico.
+    try:
+        from app.catalog import resolve_products as _resolve_boot
+
+        for _code, _rp in (await _resolve_boot(config, db)).items():
+            if _rp.available:
+                logger.info(
+                    "Produto %s: DISPONÍVEL (R$ %s, estoque %s)",
+                    _code, _rp.price, _rp.stock_label,
+                )
+            else:
+                logger.warning(
+                    "Produto %s: indisponível — %s",
+                    _code, _rp.motivo_indisponivel,
+                )
+    except Exception:  # noqa: BLE001 - tabela é diagnóstico, não derruba boot
+        logger.exception("Falha ao montar tabela de produtos no boot")
 
     # Pedidos da loja interrompidos por restart vão para análise do dono
     # (o token não é guardado, então não dá para retomar sozinho).
@@ -851,14 +926,14 @@ async def main() -> None:
     # Agendador do Auto Like 500 fica ativo mesmo antes da chave
     # ser configurada, para aceitar /setkey ffhub sem precisar reiniciar.
     autolike_task = asyncio.create_task(
-        watch_ffhub_autolikes(bot, db, ffhub_shop),
+        watch_ffhub_autolikes(bot, db, kasane500_api),
         name="ffhub-autolike-watcher",
     )
-    if ffhub_shop.configured:
-        logger.info("Agendador Auto Like 500 FFHub iniciado.")
+    if kasane500_api.configured:
+        logger.info("Agendador Auto Like 500 via kasane iniciado.")
     else:
         logger.warning(
-            "FFHub ainda não configurada — o agendador está aguardando a chave."
+            "Auto Like 500 indisponível: falta BOTTG_SERVICE_KEY (kasane)."
         )
 
     # Acompanha pedidos de diamantes até a entrega/estorno.
@@ -872,23 +947,23 @@ async def main() -> None:
         name="autosystem-autolike-220-watcher",
     )
     if autosystem_likes_api.enabled:
-        logger.info("Agendador Auto Like 220 iniciado para 04:10.")
+        logger.info("Agendador Auto Like 220 via kasane iniciado para 04:10.")
     else:
         logger.warning(
-            "AutoSystem ainda não configurada — o Auto Like 220 aguarda a chave."
+            "Auto Like 220 indisponível: falta BOTTG_SERVICE_KEY (kasane)."
         )
 
     likesystem_task = asyncio.create_task(
-        watch_likesystem_reserved(bot, db, likesystem_api, config),
-        name="likesystem-reserved-watcher",
+        watch_legado_2000_reserved(bot, db, kasane_etapas, config),
+        name="legado-2000-reserved-watcher",
     )
-    logger.info("Agendador de 2K reservados iniciado (04:10 BRT).")
+    logger.info("Agendador de pedidos antigos 2000 reservados iniciado (04:10 BRT).")
 
     autolike2220_task = asyncio.create_task(
-        watch_autolike2220(bot, db, autolike2220),
-        name="autolike2220-watcher",
+        watch_autolike1301(bot, db, autolike2220, autolike720),
+        name="autolike720-2220-watcher",
     )
-    logger.info("Agendador Auto Like 2220 iniciado (13:01 BRT).")
+    logger.info("Agendador Auto Like 720/2220 iniciado (13:01 BRT).")
 
     # Confirmação automática: o watcher fica ativo mesmo antes do token
     # ser cadastrado no painel; assim a configuração passa a valer imediatamente.

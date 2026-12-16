@@ -56,22 +56,23 @@ def assinatura(**extra):
 class Cenario:
     """Orquestrador com etapas falsas que registram a ordem das chamadas."""
 
-    def __init__(self, reserva, scarpe=None):
+    def __init__(self, reserva, userbot=None):
         self.eventos: list[str] = []
         self.cliente: list[str] = []
         self.dono: list[str] = []
         self.aplicados: list[tuple[int, str]] = []
         self._reserva = reserva
-        self._scarpe = scarpe
+        self._userbot = userbot
 
     async def reserva_fn(self, game_id, chave):
         self.eventos.append(f"reserva:{game_id}:{chave}")
         return self._reserva
 
-    async def scarpe_fn(self, game_id, quantidade):
-        self.eventos.append(f"scarpe:{game_id}:{quantidade}")
+    async def userbot_fn(self, game_id, chave):
+        # Segunda etapa do 2220 é userbot2000, nunca Scarpe.
+        self.eventos.append(f"userbot:{game_id}:{chave}")
         await asyncio.sleep(0)  # cede o loop: prova a serialização
-        return self._scarpe
+        return self._userbot
 
     async def notify_client(self, sub, texto, resultado):
         self.cliente.append(texto)
@@ -91,7 +92,7 @@ def reserva_ok(entrou=220, antes=1000):
     )
 
 
-def scarpe_ok(entrou=2000):
+def userbot_ok(entrou=2000):
     return {
         "ok": True, "incerto": False, "error": None,
         "data": {"likes_sent": entrou, "player_nickname": "JogadorX"},
@@ -106,7 +107,7 @@ async def _roda(cenario, sub=None, data=DATA):
         orquestrador = Orquestrador2220(
             conn,
             reserva_fn=cenario.reserva_fn,
-            scarpe_fn=cenario.scarpe_fn,
+            userbot_fn=cenario.userbot_fn,
             notify_client=cenario.notify_client,
             notify_owner=cenario.notify_owner,
             aplicar_dia=cenario.aplicar_dia,
@@ -133,7 +134,7 @@ def roda(cenario, sub=None, data=DATA):
 
 
 def test_gate_219_nao_chama_segunda_etapa_e_nao_desconta():
-    cenario = Cenario(reserva_ok(entrou=219), scarpe_ok())
+    cenario = Cenario(reserva_ok(entrou=219), userbot_ok())
     resultado, tentativa = roda(cenario)
     assert resultado.status == STATUS_GATE_FALHOU
     assert resultado.reserva_entrou == 219
@@ -149,7 +150,7 @@ def test_gate_219_nao_chama_segunda_etapa_e_nao_desconta():
 
 
 def test_gate_220_libera_segunda_etapa_depois_da_primeira():
-    cenario = Cenario(reserva_ok(entrou=220), scarpe_ok(2000))
+    cenario = Cenario(reserva_ok(entrou=220), userbot_ok(2000))
     resultado, tentativa = roda(cenario)
     assert resultado.status == STATUS_ENTREGUE
     assert resultado.antes == 1000
@@ -160,9 +161,10 @@ def test_gate_220_libera_segunda_etapa_depois_da_primeira():
     assert resultado.dia_descontado is True
     assert resultado.dias_restantes == 27
     # Ordem provada: primeira etapa fecha antes de a segunda começar.
-    assert [e.split(":")[0] for e in cenario.eventos] == ["reserva", "scarpe"]
+    assert [e.split(":")[0] for e in cenario.eventos] == ["reserva", "userbot"]
     assert cenario.eventos[0].endswith("bottg2220:7:2026-12-15")
-    assert cenario.eventos[1].endswith(":2000")
+    assert cenario.eventos[1].endswith(":userbot2000")
+    assert not any("scarpe" in e for e in cenario.eventos)
     assert cenario.aplicados == [(7, DATA)]
     assert tentativa["status"] == STATUS_ENTREGUE
     assert tentativa["dia_descontado"] == 1
@@ -172,7 +174,7 @@ def test_gate_220_libera_segunda_etapa_depois_da_primeira():
 
 def test_sem_contador_confiavel_nao_libera():
     sem_numero = ReservaResult(ok=True, status=200, nick="JogadorX")
-    cenario = Cenario(sem_numero, scarpe_ok())
+    cenario = Cenario(sem_numero, userbot_ok())
     resultado, _tentativa = roda(cenario)
     assert resultado.status == STATUS_GATE_FALHOU
     assert resultado.motivo == "sem_contador_confiavel"
@@ -186,7 +188,7 @@ def test_entrou_220_mas_delta_219_nao_libera():
         ok=True, status=200, antes=1000, depois=1219, entrou=220,
         nick="JogadorX",
     )
-    cenario = Cenario(divergente, scarpe_ok())
+    cenario = Cenario(divergente, userbot_ok())
     resultado, _tentativa = roda(cenario)
     assert resultado.status == STATUS_GATE_FALHOU
     assert resultado.reserva_entrou == 219
@@ -198,7 +200,7 @@ def test_delta_sem_entrou_tambem_mede_o_gate():
         ok=True, status=200, antes=1000, depois=1220, entrou=None,
         nick="JogadorX",
     )
-    cenario = Cenario(so_delta, scarpe_ok())
+    cenario = Cenario(so_delta, userbot_ok())
     resultado, _tentativa = roda(cenario)
     assert resultado.status == STATUS_ENTREGUE
     assert resultado.reserva_entrou == 220
@@ -211,7 +213,7 @@ def test_incerto_primeira_etapa_analise_sem_repetir_nem_descontar():
     incerto = ReservaResult(
         ok=False, status=0, incerto=True, erro="timeout",
     )
-    cenario = Cenario(incerto, scarpe_ok())
+    cenario = Cenario(incerto, userbot_ok())
 
     async def main():
         resultado, tentativa, orq, conn = await _roda(cenario)
@@ -232,11 +234,11 @@ def test_incerto_primeira_etapa_analise_sem_repetir_nem_descontar():
 
 
 def test_incerto_segunda_etapa_analise_sem_descontar():
-    scarpe_incerto = {
+    userbot_incerto = {
         "ok": False, "incerto": True, "error": "painel não confirmou",
         "data": {"likes_sent": 1000, "parcial": True},
     }
-    cenario = Cenario(reserva_ok(220), scarpe_incerto)
+    cenario = Cenario(reserva_ok(220), userbot_incerto)
     resultado, tentativa = roda(cenario)
     assert resultado.status == STATUS_ANALISE
     assert resultado.reserva_entrou == 220
@@ -249,11 +251,11 @@ def test_incerto_segunda_etapa_analise_sem_descontar():
 
 
 def test_segunda_etapa_falha_provada_zero_nao_desconta_e_alerta_dono():
-    scarpe_zero = {
+    userbot_zero = {
         "ok": False, "incerto": False, "error": "sem saldo",
         "data": {"likes_sent": 0},
     }
-    cenario = Cenario(reserva_ok(220), scarpe_zero)
+    cenario = Cenario(reserva_ok(220), userbot_zero)
     resultado, _tentativa = roda(cenario)
     assert resultado.status == STATUS_FALHA
     assert resultado.dia_descontado is False
@@ -265,11 +267,11 @@ def test_segunda_etapa_falha_provada_zero_nao_desconta_e_alerta_dono():
 
 def test_parcial_confirmado_desconta_o_dia():
     # Precedente kasane: 220 + 1.948 = 2.168, dia descontado.
-    scarpe_parcial = {
+    userbot_parcial = {
         "ok": False, "incerto": False, "error": "parou de confirmar",
         "data": {"likes_sent": 1948, "parcial": True},
     }
-    cenario = Cenario(reserva_ok(220), scarpe_parcial)
+    cenario = Cenario(reserva_ok(220), userbot_parcial)
     resultado, tentativa = roda(cenario)
     assert resultado.status == STATUS_PARCIAL
     assert resultado.total == 2168
@@ -314,7 +316,7 @@ def test_unique_impede_segunda_tentativa_no_dia():
 
 
 def test_restart_processando_vira_analise_e_nao_redispara():
-    cenario = Cenario(reserva_ok(220), scarpe_ok())
+    cenario = Cenario(reserva_ok(220), userbot_ok())
 
     async def main():
         conn = await aiosqlite.connect(":memory:")
@@ -329,7 +331,7 @@ def test_restart_processando_vira_analise_e_nao_redispara():
             conn, agora_ts=int(AGORA.timestamp())
         )
         orq = Orquestrador2220(
-            conn, reserva_fn=cenario.reserva_fn, scarpe_fn=cenario.scarpe_fn,
+            conn, reserva_fn=cenario.reserva_fn, userbot_fn=cenario.userbot_fn,
             clock=lambda: AGORA,
         )
         resultado = await orq.executar_dia(assinatura(), DATA)
@@ -344,14 +346,14 @@ def test_restart_processando_vira_analise_e_nao_redispara():
 
 
 def test_rodada_serial_um_id_por_vez():
-    cenario = Cenario(reserva_ok(220), scarpe_ok())
+    cenario = Cenario(reserva_ok(220), userbot_ok())
 
     async def main():
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
         await ensure_schema(conn)
         orq = Orquestrador2220(
-            conn, reserva_fn=cenario.reserva_fn, scarpe_fn=cenario.scarpe_fn,
+            conn, reserva_fn=cenario.reserva_fn, userbot_fn=cenario.userbot_fn,
             clock=lambda: AGORA,
         )
         subs = [
@@ -365,8 +367,8 @@ def test_rodada_serial_um_id_por_vez():
     resultados = asyncio.run(main())
     assert [r.status for r in resultados] == [STATUS_ENTREGUE] * 2
     assert [e.split(":")[0] + ":" + e.split(":")[1] for e in cenario.eventos] == [
-        "reserva:111111111", "scarpe:111111111",
-        "reserva:222222222", "scarpe:222222222",
+        "reserva:111111111", "userbot:111111111",
+        "reserva:222222222", "userbot:222222222",
     ]
 
 
@@ -398,7 +400,7 @@ def test_horario_1301_e_catch_up_mesmo_dia():
 
 
 def test_texto_aviso_sucesso_com_numeros_sem_provedor():
-    cenario = Cenario(reserva_ok(220), scarpe_ok(2000))
+    cenario = Cenario(reserva_ok(220), userbot_ok(2000))
     resultado, _tentativa = roda(cenario)
     texto = texto_aviso_cliente(resultado)
     assert "JogadorX" in texto
@@ -408,7 +410,7 @@ def test_texto_aviso_sucesso_com_numeros_sem_provedor():
     assert "Total de hoje: <b>+2.220</b>" in texto
     assert "Likes depois: <b>3.220</b>" in texto
     assert "Dias restantes: <b>27</b>" in texto
-    for proibido in ("Reserva", "Scarpe", "kasane", "Hublike", "Like System"):
+    for proibido in ("Reserva", "Scarpe", "Userbot", "FFD", "kasane", "Hublike", "Like System"):
         assert proibido not in texto
     assert cenario.cliente == [texto]
 
@@ -416,15 +418,19 @@ def test_texto_aviso_sucesso_com_numeros_sem_provedor():
 # ── disponibilidade ───────────────────────────────────────────────────
 
 
-def test_disponibilidade_exige_as_duas_etapas():
+def test_disponibilidade_so_depende_da_kasane():
+    # Scarpe 2.000 sai pela kasane: sem usuário/senha local no Bottg.
     assert disponibilidade_2220(True, True).disponivel is True
-    sem_reserva = disponibilidade_2220(False, True)
-    assert sem_reserva.disponivel is False
-    assert "indisponível" in sem_reserva.motivo_cliente
-    assert "BOTTG_SERVICE_KEY" in sem_reserva.motivo_dono
-    sem_scarpe = disponibilidade_2220(True, False)
-    assert sem_scarpe.disponivel is False
-    assert "LS_USUARIO" in sem_scarpe.motivo_dono
+    assert disponibilidade_2220(True).disponivel is True
+    sem_kasane = disponibilidade_2220(False, True)
+    assert sem_kasane.disponivel is False
+    assert "indisponível" in sem_kasane.motivo_cliente
+    assert "BOTTG_SERVICE_KEY" in sem_kasane.motivo_dono
+    assert "LS_USUARIO" not in sem_kasane.motivo_dono
+    assert "LS_SENHA" not in sem_kasane.motivo_dono
+    sem_userbot = disponibilidade_2220(True, False)
+    assert sem_userbot.disponivel is False
+    assert "BOTTG_SERVICE_KEY" in sem_userbot.motivo_dono
 
 
 # ── cliente da Reserva via kasane ─────────────────────────────────────

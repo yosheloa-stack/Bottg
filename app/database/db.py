@@ -336,6 +336,7 @@ class Database:
         self._db: Optional[aiosqlite.Connection] = None
         self._tx_lock = asyncio.Lock()
         self.tentativas_2220_analise: list[dict[str, Any]] = []
+        self.tentativas_720_analise: list[dict[str, Any]] = []
 
     async def _begin(self) -> None:
         """BEGIN IMMEDIATE mesmo se outra escrita deixou uma transação implícita aberta."""
@@ -382,8 +383,9 @@ class Database:
             )
 
         # Planos 220/500 ativos seguem a janela fixa das 04:10. O 2220
-        # (provider reserva2220) tem rodada própria 13:01 e NUNCA é
-        # remarcado aqui — senão todo restart jogaria o 2220 pras 04:10.
+        # (provider reserva2220) e o 720 (provider kasane720) têm rodada
+        # própria 13:01 e NUNCA são remarcados aqui — senão todo restart
+        # jogaria os dois pras 04:10.
         now_ts = int(time.time())
         next_send = next_autolike_send_epoch(now_ts)
         await self._db.execute(
@@ -391,7 +393,7 @@ class Database:
             UPDATE ffhub_autolike_subscriptions
             SET next_send_at = ?, updated_at = ?
             WHERE status = 'active' AND next_send_at > ?
-              AND provider != 'reserva2220'
+              AND provider NOT IN ('reserva2220', 'kasane720')
             """,
             (next_send, now_ts, now_ts),
         )
@@ -468,8 +470,9 @@ class Database:
         if not already_backfilled:
             await self._backfill_rental_payments()
 
-        # Auto Like 2220: tabela de tentativas + restart no meio do envio
-        # vira análise (nunca re-dispara). Afetadas ficam pra alertar o dono.
+        # Auto Like 2220/720: tabela de tentativas + restart no meio do
+        # envio vira análise (nunca re-dispara). Afetadas ficam pra
+        # alertar o dono.
         try:
             from app.services.autolike2220 import (
                 ensure_schema as _ensure_2220,
@@ -482,6 +485,18 @@ class Database:
             )
         except Exception:  # noqa: BLE001 - 2220 não pode travar o boot
             self.tentativas_2220_analise = []
+        try:
+            from app.services.autolike720 import (
+                ensure_schema as _ensure_720,
+                recuperar_processando as _recuperar_720,
+            )
+
+            await _ensure_720(self._db)
+            self.tentativas_720_analise = await _recuperar_720(
+                self._db, agora_ts=int(time.time())
+            )
+        except Exception:  # noqa: BLE001 - 720 não pode travar o boot
+            self.tentativas_720_analise = []
 
         await self._db.commit()
 
@@ -2185,6 +2200,90 @@ class Database:
             updated = await cur.fetchone()
         return dict(updated) if updated else None
 
+    async def create_autolike720_subscription(
+        self, order_id: int, user_id: int, game_id: str, days_total: int,
+    ) -> tuple[int, bool]:
+        """Assinatura 720 (provider kasane720), rodada 13:01 BRT.
+
+        Mesma regra do 2220: compra antes das 13:01 entra hoje; depois,
+        amanhã. Recompra mesmo usuário+ID+plano soma dias (nunca duplica).
+        """
+        now = int(time.time())
+        due_today = autolike2220_due_epoch(now)
+        next_send = due_today if now < due_today else next_autolike2220_send_epoch(now)
+        return await self._create_autolike_subscription(
+            provider="kasane720", order_id=order_id, user_id=user_id,
+            game_id=game_id, days_total=days_total, next_send_at=next_send,
+        )
+
+    async def autolike720_subscriptions_for(
+        self, *, user_id: int, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT * FROM ffhub_autolike_subscriptions "
+            "WHERE user_id = ? AND provider = 'kasane720' "
+            "ORDER BY id DESC LIMIT ?",
+            (int(user_id), int(limit)),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
+    async def autolike720_history(
+        self, subscription_id: int, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """Histórico por dia do 720 (tentativas), formato do Meus envios."""
+        try:
+            async with self.db.execute(
+                "SELECT * FROM autolike720_attempts "
+                "WHERE subscription_id = ? ORDER BY data_brt DESC, id DESC LIMIT ?",
+                (int(subscription_id), int(limit)),
+            ) as cur:
+                rows = [dict(r) for r in await cur.fetchall()]
+        except Exception:  # noqa: BLE001 - tabela ainda não criada
+            return []
+        for row in rows:
+            row["nickname"] = row.get("nick")
+            row["stage1_sent"] = row.get("scarpe_entrou")
+            row["stage2_sent"] = row.get("ffl_entrou")
+            row["raw_result"] = (
+                '{"primeira_etapa": %s, "segunda_etapa": %s}'
+                % (row.get("scarpe_entrou") or "null",
+                   row.get("ffl_entrou") or "null")
+            )
+            row["likes_before"] = row.get("scarpe_antes")
+            row["likes_after"] = row.get("ffl_depois") or row.get("scarpe_depois")
+            row["likes_sent"] = row.get("total_entrou") or 0
+            row["sent_at"] = row.get("concluido_em") or row.get("atualizado_em")
+        return rows
+
+    async def due_autolike720(self, limit: int = 50) -> list[dict[str, Any]]:
+        now = int(time.time())
+        async with self.db.execute(
+            "SELECT * FROM ffhub_autolike_subscriptions "
+            "WHERE status = 'active' AND provider = 'kasane720' "
+            "AND next_send_at <= ? ORDER BY next_send_at ASC, id ASC LIMIT ?",
+            (now, int(limit)),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
+    async def finish_autolike720_day(
+        self, subscription_id: int, *, dia_descontado: bool,
+        result_text: str = "", nickname: str | None = None,
+        likes_before: int | None = None, likes_after: int | None = None,
+        likes_sent: int = 0,
+    ) -> dict[str, Any] | None:
+        """Fecha o dia do 720: mesma mecânica 13:01 do 2220."""
+        return await self.finish_autolike2220_day(
+            subscription_id,
+            dia_descontado=dia_descontado,
+            result_text=result_text,
+            nickname=nickname,
+            likes_before=likes_before,
+            likes_after=likes_after,
+            likes_sent=likes_sent,
+        )
+
     async def create_ffhub_autolike_subscription(
         self,
         order_id: int,
@@ -2512,7 +2611,7 @@ class Database:
 
         if status != "active":
             next_send_at = 0
-        elif str(row["provider"]) == "reserva2220":
+        elif str(row["provider"]) in ("reserva2220", "kasane720"):
             next_send_at = next_autolike2220_send_epoch(now)
         else:
             next_send_at = next_autolike_send_epoch(now)

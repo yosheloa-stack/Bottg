@@ -210,8 +210,8 @@ async def cb_products(query: CallbackQuery, db: Database, config: Config) -> Non
         (
             "autolike220",
             "autolike500",
+            "autolike720",
             "autolike2220",
-            "likes2k",
             "passe",
             "bot_rental",
             "reseller_access",
@@ -383,85 +383,29 @@ async def cb_passe_entry(
     db: Database,
     config: Config,
 ) -> None:
-    # Responde o callback primeiro para nunca deixar o botão carregando.
+    # Callback antigo (mensagens velhas): Passe vende pela Loja de
+    # produtos kasane, sem chave local. Nada é cobrado aqui.
     try:
         await query.answer()
     except Exception:
         pass
+    await db.clear_customer_pending_input(query.from_user.id)
+    await state.clear()
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-    try:
-        await db.clear_customer_pending_input(query.from_user.id)
-        await state.clear()
-
-        product = config.products.get("passe")
-        if not product:
-            await query.message.answer(
-                "Passe de Elite indisponível no momento.",
-                reply_markup=back_home(),
-            )
-            return
-
-        private_key = await db.get_owner_setting("PASSE_API_KEY")
-        if not (private_key or config.passe_api_key):
-            await edit_screen(
-                query,
-                "<b>Passe de Elite temporariamente indisponível.</b>\n\n"
-                "Volte em alguns minutos ou fale com o suporte em "
-                "<b>Ajuda e suporte</b>. Nada foi cobrado.",
-                back_home(),
-            )
-            return
-
-        from app.catalog import price_for_user, resolve_product
-
-        rp = await resolve_product(config, db, "passe")
-        price_line = ""
-        if rp:
-            price, _, _ = await price_for_user(db, rp, query.from_user.id)
-            balance = await db.get_balance_cents(query.from_user.id)
-            price_line = (
-                f"Valor: <b>R$ {format_price(price)}</b>\n"
-                f"Seu saldo: <b>R$ {format_price(balance / 100)}</b>\n"
-            )
-            missing_cents = int(round(float(price) * 100)) - int(balance)
-            if missing_cents > 0:
-                lang = await user_lang(db, query.from_user)
-                price_line += (
-                    t(
-                        lang,
-                        "missing_balance",
-                        amount=format_price(missing_cents / 100),
-                    )
-                    + "\n"
-                )
-            price_line += "\n"
-        await state.set_state(PurchaseFlow.waiting_id)
-        await state.update_data(product_code="passe")
-        await edit_screen(
-            query,
-            "<b>PASSE DE ELITE</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"{price_line}"
-            "Envie agora o <b>ID</b> da conta que vai receber o passe "
-            "(só números).\n\n"
-            "Depois de conferir o ID, você confirma e escolhe pagar "
-            "com Pix ou saldo.",
-            cancel_only(),
-        )
-    except Exception:
-        import logging
-        logging.getLogger(__name__).exception(
-            "Falha ao abrir Passe de Elite user=%s",
-            query.from_user.id,
-        )
-        try:
-            await query.message.answer(
-                "Não consegui abrir o Passe de Elite agora. "
-                "Tente novamente pelo /start.",
-                reply_markup=back_home(),
-            )
-        except Exception:
-            pass
+    await edit_screen(
+        query,
+        "<b>PASSE DE ELITE</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "O Passe de Elite fica na <b>Loja de produtos</b>, com "
+        "pagamento por Pix ou saldo.",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text="Abrir Passe de Elite", callback_data="kp:cat:passe"
+            )],
+            [InlineKeyboardButton(text="‹ Voltar", callback_data="menu:products")],
+        ]),
+    )
 
 
 @router.callback_query(F.data == "nav:v2:home")
@@ -710,12 +654,14 @@ def _as_int(value) -> int | None:
 
 
 def autolike_plan_label(sub) -> str:
-    """Nome do plano a partir de provider/product_code (220, 500 ou 2220)."""
+    """Nome do plano a partir de provider/product_code (220/500/720/2220)."""
     raw = str(
         _field(sub, "provider", "product_code", "plan", "delivery", default="")
     ).lower()
     if "2220" in raw:
         return "Auto Like 2220"
+    if "720" in raw:
+        return "Auto Like 720"
     if "220" in raw or "autosystem" in raw:
         return "Auto Like 220"
     if "500" in raw or "ffhub" in raw:
@@ -953,7 +899,7 @@ def format_send_detail(sub, history, lang: str = "pt", page: int = 0):
             after = _as_int(_field(row, "likes_after", "after"))
             delta = measured_delta(before, after)
             lines.append(f"<b>{html.escape(when_text)}</b>")
-            if "2220" in plan:
+            if "2220" in plan or "720" in plan:
                 stage1, stage2 = _stage_values(row)
                 total_sent = delta
                 if total_sent is None:
@@ -1010,7 +956,7 @@ def format_send_detail(sub, history, lang: str = "pt", page: int = 0):
 
 
 async def _fetch_my_subs(db: Database, user_id: int) -> list:
-    """Assinaturas do usuário (220/500/2220), com fallback gracioso."""
+    """Assinaturas do usuário (220/500/720/2220), com fallback gracioso."""
     subs: list = []
     seen = set()
     fetchers = []
@@ -1020,6 +966,9 @@ async def _fetch_my_subs(db: Database, user_id: int) -> list:
     extra = getattr(db, "autolike2220_subscriptions_for", None)
     if callable(extra):
         fetchers.append(lambda: extra(user_id=user_id, limit=100))
+    extra720 = getattr(db, "autolike720_subscriptions_for", None)
+    if callable(extra720):
+        fetchers.append(lambda: extra720(user_id=user_id, limit=100))
     for fetch in fetchers:
         try:
             rows = await fetch()
@@ -1061,10 +1010,15 @@ async def _fetch_history(db: Database, sub, limit: int = 200) -> list:
     if not sub_id:
         return []
     fetchers = []
-    if "2220" in autolike_plan_label(sub):
+    plan_label = autolike_plan_label(sub)
+    if "2220" in plan_label:
         extra = getattr(db, "autolike2220_history", None)
         if callable(extra):
             fetchers.append(extra)
+    if "720" in plan_label and "2220" not in plan_label:
+        extra720 = getattr(db, "autolike720_history", None)
+        if callable(extra720):
+            fetchers.append(extra720)
     main = getattr(db, "autolike_history", None)
     if callable(main):
         fetchers.append(main)
@@ -1101,7 +1055,7 @@ async def cb_autolike_hub(query: CallbackQuery, db: Database, config: Config) ->
         db,
         config,
         query.from_user.id,
-        ("autolike220", "autolike500", "autolike2220"),
+        ("autolike220", "autolike500", "autolike720", "autolike2220"),
     )
     balance = await db.get_balance_cents(query.from_user.id)
     text = t(lang, "autolike_title") + "\n\n" + t(
@@ -1197,19 +1151,28 @@ async def cmd_my_sends(message: Message, db: Database) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Auto Like 2220: confirmação antes de cobrar (preço do catálogo/config).
-# O checkout em si (paypix/paybal:autolike2220:<dias>) é o fluxo existente.
+# Auto Like 720/2220: confirmação antes de cobrar (preço do catálogo/config).
+# O checkout em si (paypix/paybal:autolike720|2220:<dias>) é o fluxo existente.
 # ---------------------------------------------------------------------------
-async def _show_2220_confirmation(target, db: Database, config: Config, days: int) -> None:
+_PLANOS_1301 = {
+    "autolike720": ("auto720_unavailable", "confirm_720_body", "shop:auto720"),
+    "autolike2220": ("auto2220_unavailable", "confirm_2220_body", "shop:auto2220"),
+}
+
+
+async def _show_1301_confirmation(
+    target, db: Database, config: Config, days: int, code: str = "autolike2220"
+) -> None:
     from decimal import Decimal
 
+    unavailable_key, body_key, back_callback = _PLANOS_1301[code]
     user = target.from_user
     lang = await user_lang(db, user)
     unavailable_markup = back_to("menu:autolike", lang=lang, with_home=True)
     try:
         from app.catalog import price_for_user, resolve_product
 
-        rp = await resolve_product(config, db, "autolike2220")
+        rp = await resolve_product(config, db, code)
     except Exception:  # noqa: BLE001
         rp = None
     # Sem produto, sem credencial (service_ready) ou sem preço: indisponível
@@ -1219,7 +1182,7 @@ async def _show_2220_confirmation(target, db: Database, config: Config, days: in
         or not getattr(rp, "service_ready", True)
         or getattr(rp, "stock", -1) == 0
     ):
-        text = t(lang, "auto2220_unavailable")
+        text = t(lang, unavailable_key)
         if isinstance(target, CallbackQuery):
             await edit_screen(target, text, unavailable_markup)
         else:
@@ -1230,7 +1193,7 @@ async def _show_2220_confirmation(target, db: Database, config: Config, days: in
     except Exception:  # noqa: BLE001
         unit_price = Decimal("0")
     if unit_price is None or Decimal(str(unit_price)) <= 0:
-        text = t(lang, "auto2220_unavailable")
+        text = t(lang, unavailable_key)
         if isinstance(target, CallbackQuery):
             await edit_screen(target, text, unavailable_markup)
         else:
@@ -1247,7 +1210,7 @@ async def _show_2220_confirmation(target, db: Database, config: Config, days: in
         + "\n━━━━━━━━━━━━━━━━━━━━\n"
         + t(
             lang,
-            "confirm_2220_body",
+            body_key,
             days=days,
             unit=format_price(unit),
             total=format_price(total),
@@ -1258,10 +1221,10 @@ async def _show_2220_confirmation(target, db: Database, config: Config, days: in
         text += "\n\n" + t(lang, "missing_balance", amount=format_price(missing))
     text += "\n\n" + t(lang, "region_br_only")
     markup = checkout_menu(
-        "autolike2220",
+        code,
         ref_value=str(days),
         allow_balance=True,
-        back_callback="shop:auto2220",
+        back_callback=back_callback,
         lang=lang,
         add_balance=missing > 0,
     )
@@ -1271,33 +1234,44 @@ async def _show_2220_confirmation(target, db: Database, config: Config, days: in
         await target.answer(text, reply_markup=markup)
 
 
-@router.callback_query(F.data.regexp(r"^days:autolike2220:(\d+)$"))
-async def cb_2220_days(query: CallbackQuery, db: Database, config: Config) -> None:
+async def _show_2220_confirmation(target, db: Database, config: Config, days: int) -> None:
+    await _show_1301_confirmation(target, db, config, days, "autolike2220")
+
+
+@router.callback_query(F.data.regexp(r"^days:(autolike720|autolike2220):(\d+)$"))
+async def cb_1301_days(query: CallbackQuery, db: Database, config: Config) -> None:
     try:
         await query.answer()
     except Exception:
         pass
-    days = int((query.data or "").rsplit(":", 1)[1])
+    parts = (query.data or "").split(":")
+    code, days = parts[1], int(parts[2])
     if not 1 <= days <= 90:
         lang = await user_lang(db, query.from_user)
         await query.answer(t(lang, "invalid_days"), show_alert=True)
         return
-    await _show_2220_confirmation(query, db, config, days)
+    await _show_1301_confirmation(query, db, config, days, code)
 
 
-@router.callback_query(F.data == "dayscustom:autolike2220")
-async def cb_2220_custom_days(query: CallbackQuery, state: FSMContext, db: Database) -> None:
+# Nome histórico do handler do 2220.
+cb_2220_days = cb_1301_days
+
+
+@router.callback_query(F.data.regexp(r"^dayscustom:(autolike720|autolike2220)$"))
+async def cb_1301_custom_days(query: CallbackQuery, state: FSMContext, db: Database) -> None:
     try:
         await query.answer()
     except Exception:
         pass
+    code = (query.data or "").split(":", 1)[1]
     lang = await user_lang(db, query.from_user)
     await db.set_customer_pending_input(
-        query.from_user.id, "autolike2220_days", "autolike2220", ttl_seconds=600
+        query.from_user.id, f"{code}_days", code, ttl_seconds=600
     )
     await state.clear()
+    ref = "A720DAYS" if code == "autolike720" else "A2220DAYS"
     await query.message.answer(
-        t(lang, "choose_period_title") + "\n\nREF: A2220DAYS",
+        t(lang, "choose_period_title") + f"\n\nREF: {ref}",
         reply_markup=ForceReply(
             selective=True,
             input_field_placeholder="Ex.: 33",
@@ -1305,31 +1279,46 @@ async def cb_2220_custom_days(query: CallbackQuery, state: FSMContext, db: Datab
     )
 
 
+cb_2220_custom_days = cb_1301_custom_days
+
+
 @router.message(
     F.chat.type == "private",
     F.text.regexp(r"^\s*(?:[1-9]|[1-8][0-9]|90)\s*$"),
 )
-async def msg_2220_custom_days(
+async def msg_1301_custom_days(
     message: Message, state: FSMContext, db: Database, config: Config
 ) -> None:
     if not message.from_user:
         raise SkipHandler
     pending = await db.get_customer_pending_input(message.from_user.id)
-    if not pending or pending.get("action") != "autolike2220_days":
-        # Não é a resposta do período do 2220: outros fluxos tratam o número.
+    if not pending or pending.get("action") not in {
+        "autolike720_days", "autolike2220_days",
+    }:
+        # Não é a resposta do período do 720/2220: outros fluxos tratam o número.
+        raise SkipHandler
+    code = str(pending.get("value") or pending["action"].rsplit("_days", 1)[0])
+    if code not in _PLANOS_1301:
         raise SkipHandler
     days = int((message.text or "").strip())
     await db.clear_customer_pending_input(message.from_user.id)
     await state.clear()
-    await _show_2220_confirmation(message, db, config, days)
+    await _show_1301_confirmation(message, db, config, days, code)
 
 
-@router.message(F.reply_to_message.text.regexp(r"REF:\s*A2220DAYS"))
-async def msg_2220_custom_days_reply(
+msg_2220_custom_days = msg_1301_custom_days
+
+
+@router.message(F.reply_to_message.text.regexp(r"REF:\s*A(720|2220)DAYS"))
+async def msg_1301_custom_days_reply(
     message: Message, state: FSMContext, db: Database, config: Config
 ) -> None:
     if not message.from_user:
         return
+    import re
+
+    match = re.search(r"REF:\s*A(720|2220)DAYS", message.reply_to_message.text or "")
+    code = "autolike720" if match and match.group(1) == "720" else "autolike2220"
     lang = await user_lang(db, message.from_user)
     try:
         days = int((message.text or "").strip())
@@ -1341,4 +1330,7 @@ async def msg_2220_custom_days_reply(
         return
     await db.clear_customer_pending_input(message.from_user.id)
     await state.clear()
-    await _show_2220_confirmation(message, db, config, days)
+    await _show_1301_confirmation(message, db, config, days, code)
+
+
+msg_2220_custom_days_reply = msg_1301_custom_days_reply

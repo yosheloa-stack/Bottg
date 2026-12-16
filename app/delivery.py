@@ -133,6 +133,7 @@ class DeliveryService:
             "ffhub_like_once",
             "autosystem_autolike",
             "likesystem_2k",
+            "autolike720",
             "autolike2220",
         }:
             if order["status"] in {"awaiting_id", "active"}:
@@ -146,10 +147,11 @@ class DeliveryService:
                     "Agora envie somente o <b>ID</b> da conta que vai receber "
                     "os likes."
                 )
-            elif product.delivery == "autolike2220":
+            elif product.delivery in {"autolike720", "autolike2220"}:
+                plano = "720" if product.delivery == "autolike720" else "2220"
                 prompt = (
                     "<b>Pagamento confirmado!</b>\n\n"
-                    "Seu <b>Auto Like 2220</b> está liberado.\n"
+                    f"Seu <b>Auto Like {plano}</b> está liberado.\n"
                     f"Período: <b>{days} dias</b> · envio diário às "
                     "<b>13:01</b> (horário de Brasília).\n\n"
                     "Agora envie somente o <b>ID</b> da conta que vai receber "
