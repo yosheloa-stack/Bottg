@@ -2,8 +2,9 @@
 
 Emoji animado (custom emoji) em texto e botão, divisórias bonitas e
 ícone SEMPRE igual ao produto/função — ícone trocado não entra (correção
-Yosh 17/12 19:40 no Hub). IDs reaproveitados dos já validados ao vivo no
-Hub (getCustomEmojiStickers 16/16, desenho conferido no catálogo).
+Yosh 17/12 19:40 no Hub). IDs COLORIDOS animados (pack Topics Apple-style + afins, desenho
+conferido no catálogo por tag/cor) — outline branco/adaptive NÃO entra
+(Yosh 17/12 20:24: "isso aqui é emoji?"). Mesma família no Hub.
 
 Quem assina Premium é o DONO do bot. Se o Telegram recusar custom emoji
 (dono sem Premium/ID inválido), o middleware de saída reenvia sem premium
@@ -18,25 +19,26 @@ import re
 
 # chave -> (emoji comum fallback, custom_emoji_id validado)
 ICONES: dict[str, tuple[str, str]] = {
-    "likes": ("❤️", "5258179403652801593"),      # coração = likes
-    "conta": ("👤", "5258011929993026890"),      # usuário = conta/ID/cliente
-    "verificar": ("🔍", "5429571366384842791"),  # lupa = verificar/buscar
-    "carteira": ("💰", "5258204546391351475"),   # carteira = saldo/pagamento
-    "presente": ("🎁", "5773677501825945508"),   # presente = gift/presente
-    "historico": ("🕔", "5258419835922030550"),  # relógio = histórico/tempo
-    "chave": ("🔑", "6005570495603282482"),      # chave = API key/acesso
-    "ajuda": ("❓", "6030848053177486888"),      # ? = ajuda/suporte
-    "dono": ("⚙️", "5258096772776991776"),       # engrenagem = painel/config
-    "enviar": ("✈️", "5258073068852485953"),     # avião = enviar
-    "autolike": ("🔁", "6030657343744644592"),   # repetir = auto like diário
-    "raio": ("⚡️", "5258152182150077732"),       # raio = 2220/turbo
-    "robo": ("🤖", "5258093637450866522"),       # robô = bot/API/alugar
-    "menu": ("🏠", "5257963315258204021"),       # casa = menu/voltar
-    "globo": ("🌐", "5879585266426973039"),      # globo = web/região
-    "livro": ("📖", "5258328383183396223"),      # livro = docs/relatório
+    "likes": ("❤️", "5312138559556164615"),  # coração vermelho Topics colorido animado
+    "conta": ("🪪", "5418115271267197333"),  # cartão ID Topics colorido animado
+    "verificar": ("🔎", "5309965701241379366"),  # lupa Topics colorido animado
+    "carteira": ("💰", "5350452584119279096"),  # saco dinheiro Topics colorido animado
+    "presente": ("🎁", "5449800250032143374"),  # presente vermelho colorido animado
+    "historico": ("⏰", "6323499406670693735"),  # despertador vermelho Twemoji colorido animado
+    "chave": ("🔑", "5278573677900752088"),  # chave dourada colorido animado
+    "ajuda": ("❓", "5377316857231450742"),  # ? vermelho Topics colorido animado
+    "dono": ("👑", "5357107601584693888"),  # coroa Topics colorido animado
+    "enviar": ("✈️", "5348436127038579546"),  # avião Topics colorido animado
+    "autolike": ("🔄", "5017470156276761427"),  # sync azul Various Animations colorido animado
+    "raio": ("⚡️", "5312016608254762256"),  # raio Topics colorido animado
+    "robo": ("🤖", "5309832892262654231"),  # robô Topics colorido animado
+    "menu": ("🏠", "5312486108309757006"),  # casa Topics colorido animado
+    "globo": ("🌐", "5447410659077661506"),  # globo News glossy colorido animado
+    "livro": ("📚", "5350481781306958339"),  # livros Topics colorido animado
 }
 
 DIVISORIA = "━" * 20
+BRILHO = ("✨", "4999015678238262018")  # sparkles Various Animations
 
 # Sonda do boot: True = Telegram reconheceu Premium do dono NESTE bot
 # (custom emoji volta na entidade); False = apagou em silêncio, então
@@ -87,11 +89,43 @@ def emoji_premium(chave: str) -> str:
 
 
 def divisoria(chave: str = "likes") -> str:
-    """Traço bonito com o ícone do assunto no meio."""
-    return f"{'━' * 9} {emoji_premium(chave)} {'━' * 9}"
+    """Traço com sparkles (Various Animations) + ícone do assunto."""
+    if ligado() and _dono_reconhecido is not False:
+        brilho = f'<tg-emoji emoji-id="{BRILHO[1]}">{BRILHO[0]}</tg-emoji>'
+    else:
+        brilho = BRILHO[0]
+    return f"{'━' * 7} {brilho} {emoji_premium(chave)} {brilho} {'━' * 7}"
 
 
 # --------------------------------------------------------------- botões
+# Cor: principal azul, confirmar verde, cancelar vermelho, resto escuro
+# (sem style). Label curta: nada truncando no botão (Yosh 17/12).
+_LABEL_CURTA = {
+    "adicionar saldo": "Recarregar", "añadir saldo": "Recargar",
+    "add balance": "Top up", "minha conta": "Conta", "mi cuenta": "Cuenta",
+    "my account": "Account", "meus pedidos": "Pedidos",
+    "mis pedidos": "Pedidos", "my orders": "Orders",
+    "meus envios": "Envios", "mis envíos": "Envíos", "my sends": "Sends",
+    "confirmar compra": "Confirmar", "painel do dono": "Dono",
+    "como funciona": "Ajuda", "verificar contas": "Verificar",
+}
+
+
+def label_curta(texto: str) -> str:
+    limpo = re.sub(r"<[^>]+>", "", texto or "").strip()
+    return _LABEL_CURTA.get(limpo.lower(), texto)
+
+
+def estilo_botao(texto: str, callback: str | None = None,
+                 principal: bool = False) -> str | None:
+    t = re.sub(r"<[^>]+>", "", texto or "").strip().lower()
+    cb = (callback or "").lower()
+    if re.match(r"(cancelar|cancel|excluir|remover|apagar|❌)", t) or "cancel" in cb:
+        return "danger"
+    if re.match(r"(confirmar|confirm|sim|yes|sí|pagar|ativar|✅)", t) or ":conf" in cb:
+        return "success"
+    return "primary" if principal else None
+
 # callback -> ícone (função exata do botão)
 _POR_CALLBACK: list[tuple[str, str]] = [
     ("shop:auto2220", "raio"),

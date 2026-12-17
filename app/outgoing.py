@@ -16,23 +16,33 @@ from aiogram.types import (
 )
 
 from app.i18n import DEFAULT_LANG, LANGUAGES, user_lang
-from app.premium import chave_botao, decorar_texto, dono_reconhecido, icone, ligado, sem_premium_texto, tem_premium
+from app.premium import chave_botao, decorar_texto, dono_reconhecido, estilo_botao, icone, label_curta, ligado, sem_premium_texto, tem_premium
 from app.textfilter import render
 
 logger = logging.getLogger(__name__)
 
-# Cor padrão de todos os botões inline (verde). Bot API 9.4+; apps antigos ignoram.
-COR_BOTOES = ButtonStyle.SUCCESS
+# Cor por função: principal azul, confirmar verde, cancelar vermelho,
+# resto escuro (sem style). Bot API 9.4+; apps antigos ignoram.
+_ESTILOS = {"primary": ButtonStyle.PRIMARY, "success": ButtonStyle.SUCCESS,
+            "danger": ButtonStyle.DANGER}
 
 
 def _verde(markup):
-    """Pinta de verde todo botão inline que ainda não tenha cor definida."""
+    """Cor por função + label curta em todo botão inline."""
     if not isinstance(markup, InlineKeyboardMarkup):
         return markup
-    rows = [
-        [b if b.style else b.model_copy(update={"style": COR_BOTOES}) for b in row]
-        for row in markup.inline_keyboard
-    ]
+    rows = []
+    for ri, row in enumerate(markup.inline_keyboard):
+        nova = []
+        for b in row:
+            texto = label_curta(b.text)
+            estilo = estilo_botao(texto, getattr(b, "callback_data", None),
+                                  principal=(ri == 0 and len(row) == 1))
+            nova.append(b.model_copy(update={
+                "text": texto,
+                "style": _ESTILOS.get(estilo) if estilo else None,
+            }))
+        rows.append(nova)
     return markup.model_copy(update={"inline_keyboard": rows})
 
 def _icone_botao(b) -> dict:
@@ -104,7 +114,7 @@ class UserLanguageMiddleware(BaseMiddleware):
 class OutgoingTextMiddleware(BaseRequestMiddleware):
     """Remove emojis e traduz textos, legendas e botões antes de enviar.
 
-    Todos os botões inline saem verdes (style="success").
+    Botão: principal azul, confirmar verde, cancelar vermelho, resto escuro.
 
     Para quem não é dono, também esconde nomes de fornecedores.
     """
@@ -139,20 +149,20 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
     @staticmethod
     def _markup(markup, lang: str, hide: bool):
         if isinstance(markup, InlineKeyboardMarkup):
-            rows = [
-                [
-                    b.model_copy(
-                        update={
-                            "text": render(b.text, lang, hide=hide),
-                            "style": b.style or COR_BOTOES,
-                            **_icone_botao(b.model_copy(
-                                update={"text": render(b.text, lang, hide=hide)})),
-                        }
-                    )
-                    for b in row
-                ]
-                for row in markup.inline_keyboard
-            ]
+            rows = []
+            for ri, row in enumerate(markup.inline_keyboard):
+                nova = []
+                for b in row:
+                    texto = label_curta(render(b.text, lang, hide=hide))
+                    estilo = estilo_botao(
+                        texto, getattr(b, "callback_data", None),
+                        principal=(ri == 0 and len(row) == 1))
+                    nova.append(b.model_copy(update={
+                        "text": texto,
+                        "style": _ESTILOS.get(estilo) if estilo else None,
+                        **_icone_botao(b.model_copy(update={"text": texto})),
+                    }))
+                rows.append(nova)
             return markup.model_copy(update={"inline_keyboard": rows})
         if isinstance(markup, ReplyKeyboardMarkup):
             rows = [
