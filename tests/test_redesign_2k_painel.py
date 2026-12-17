@@ -90,7 +90,7 @@ def test_welcome_com_nome_e_saldo(tmp_path):
 def test_zero_emoji_nas_strings_do_cliente_e_do_dono():
     files = [
         f for f in glob.glob("app/**/*.py", recursive=True) + ["bot.py"]
-        if not f.endswith("textfilter.py")
+        if not f.endswith(("textfilter.py", "premium.py"))  # premium.py: fallback do emoji animado (Yosh 17/12)
     ]
     offenders = []
     for path in files:

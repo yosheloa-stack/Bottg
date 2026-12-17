@@ -1,4 +1,4 @@
-"""Aplica o filtro de texto (sem emojis + idioma do usuário) em tudo que o bot envia."""
+"""Saída do bot: idioma + visual Premium (emoji animado igual à função)."""
 from __future__ import annotations
 
 import contextvars
@@ -16,6 +16,7 @@ from aiogram.types import (
 )
 
 from app.i18n import DEFAULT_LANG, LANGUAGES, user_lang
+from app.premium import chave_botao, decorar_texto, icone, ligado, sem_premium_texto, tem_premium
 from app.textfilter import render
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,29 @@ def _verde(markup):
         for row in markup.inline_keyboard
     ]
     return markup.model_copy(update={"inline_keyboard": rows})
+
+def _icone_botao(b) -> dict:
+    """icon_custom_emoji_id do botão, ícone = função (app/premium.py)."""
+    if not ligado() or getattr(b, "icon_custom_emoji_id", None):
+        return {}
+    chave = chave_botao(b.text, getattr(b, "callback_data", None), getattr(b, "url", None))
+    ic = icone(chave) if chave else None
+    return {"icon_custom_emoji_id": ic[1]} if ic and ic[1] else {}
+
+
+def _sem_premium_markup(markup):
+    if not isinstance(markup, InlineKeyboardMarkup):
+        return markup
+    rows = [
+        [
+            b.model_copy(update={"icon_custom_emoji_id": None})
+            if getattr(b, "icon_custom_emoji_id", None) else b
+            for b in row
+        ]
+        for row in markup.inline_keyboard
+    ]
+    return markup.model_copy(update={"inline_keyboard": rows})
+
 
 # (user_id, idioma) de quem disparou o update atual.
 _current: contextvars.ContextVar[tuple[int, str] | None] = contextvars.ContextVar(
@@ -111,6 +135,7 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
                         update={
                             "text": render(b.text, lang, hide=hide),
                             "style": b.style or COR_BOTOES,
+                            **_icone_botao(b),
                         }
                     )
                     for b in row
@@ -136,10 +161,16 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
             lang = await self._lang_for(method)
             hide = not self._is_admin_target(method)
             updates: dict[str, Any] = {}
+            _decoravel = type(method).__name__ in {
+                "SendMessage", "EditMessageText", "SendPhoto", "SendVideo",
+                "SendAnimation", "SendDocument", "EditMessageCaption",
+            }
             if isinstance(getattr(method, "text", None), str) and not getattr(method, "entities", None):
-                updates["text"] = render(method.text, lang, hide=hide)
+                _t = render(sem_premium_texto(method.text), lang, hide=hide)
+                updates["text"] = decorar_texto(_t) if _decoravel else _t
             if isinstance(getattr(method, "caption", None), str) and not getattr(method, "caption_entities", None):
-                updates["caption"] = render(method.caption, lang, hide=hide)
+                _c = render(sem_premium_texto(method.caption), lang, hide=hide)
+                updates["caption"] = decorar_texto(_c) if _decoravel else _c
             markup = getattr(method, "reply_markup", None)
             if markup is not None:
                 updates["reply_markup"] = self._markup(markup, lang, hide)
@@ -147,7 +178,25 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
                 setattr(method, key, value)
         except Exception:  # noqa: BLE001
             logger.exception("Falha ao filtrar texto de saída; enviando original")
-        return await make_request(bot, method)
+        try:
+            return await make_request(bot, method)
+        except Exception as exc:  # noqa: BLE001
+            # Dono sem Premium/ID recusado: reenvia sem custom emoji
+            # (emoji comum no texto), nunca quebra o fluxo.
+            msg = str(exc).lower()
+            if not tem_premium(getattr(method, "text", None) or getattr(method, "caption", None),
+                               getattr(method, "reply_markup", None)):
+                raise
+            if not any(k in msg for k in ("custom emoji", "custom_emoji", "icon_custom", "premium", "fragment", "can't parse", "cant parse")):
+                raise
+            logger.warning("Premium recusado (%s); reenviando sem custom emoji", exc)
+            if isinstance(getattr(method, "text", None), str):
+                method.text = sem_premium_texto(method.text)
+            if isinstance(getattr(method, "caption", None), str):
+                method.caption = sem_premium_texto(method.caption)
+            if getattr(method, "reply_markup", None) is not None:
+                method.reply_markup = _sem_premium_markup(method.reply_markup)
+            return await make_request(bot, method)
 
 
 

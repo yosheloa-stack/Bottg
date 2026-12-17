@@ -35,6 +35,7 @@ from app.delivery import DeliveryService
 from app.handlers import register_handlers
 from app.ob56 import Ob56LikesMiddleware, likes_desligados
 from app.outgoing import OutgoingTextMiddleware, UserLanguageMiddleware
+from app.premium import validar_premium
 from app.services.autolike import AutoLikeApi
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import LikesApi
@@ -925,8 +926,9 @@ async def main() -> None:
     )
     support_agent = SupportAgent(support_ai, bot, db, config, gateway, delivery)
 
-    # Tudo que o bot envia sai sem emojis e no idioma do usuário.
+    # Saída: idioma do usuário + visual Premium (emoji animado = função).
     bot.session.middleware(OutgoingTextMiddleware(db, config.admin_ids))
+    asyncio.create_task(validar_premium(bot))
 
     dp = Dispatcher()
     dp.update.outer_middleware(UserLanguageMiddleware(db))
