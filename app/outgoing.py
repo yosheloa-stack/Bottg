@@ -16,7 +16,7 @@ from aiogram.types import (
 )
 
 from app.i18n import DEFAULT_LANG, LANGUAGES, user_lang
-from app.premium import chave_botao, decorar_texto, icone, ligado, sem_premium_texto, tem_premium
+from app.premium import chave_botao, decorar_texto, dono_reconhecido, icone, ligado, sem_premium_texto, tem_premium
 from app.textfilter import render
 
 logger = logging.getLogger(__name__)
@@ -36,25 +36,35 @@ def _verde(markup):
     return markup.model_copy(update={"inline_keyboard": rows})
 
 def _icone_botao(b) -> dict:
-    """icon_custom_emoji_id do botão, ícone = função (app/premium.py)."""
+    """Ícone do botão = função. Premium do dono reconhecido: animado
+    (icon_custom_emoji_id). Não reconhecido: emoji comum VISÍVEL no
+    texto do botão — nunca botão sem emoji (Yosh 17/12 20:05)."""
     if not ligado() or getattr(b, "icon_custom_emoji_id", None):
         return {}
     chave = chave_botao(b.text, getattr(b, "callback_data", None), getattr(b, "url", None))
     ic = icone(chave) if chave else None
-    return {"icon_custom_emoji_id": ic[1]} if ic and ic[1] else {}
+    if not ic:
+        return {}
+    if dono_reconhecido() is False:
+        return {"text": f"{ic[0]} {b.text}"}
+    return {"icon_custom_emoji_id": ic[1]} if ic[1] else {"text": f"{ic[0]} {b.text}"}
 
 
 def _sem_premium_markup(markup):
+    """Recusa do Telegram: tira o animado e põe emoji comum visível."""
     if not isinstance(markup, InlineKeyboardMarkup):
         return markup
-    rows = [
-        [
-            b.model_copy(update={"icon_custom_emoji_id": None})
-            if getattr(b, "icon_custom_emoji_id", None) else b
-            for b in row
-        ]
-        for row in markup.inline_keyboard
-    ]
+
+    def _fix(b):
+        if not getattr(b, "icon_custom_emoji_id", None):
+            return b
+        chave = chave_botao(b.text, getattr(b, "callback_data", None),
+                            getattr(b, "url", None))
+        ic = icone(chave) if chave else None
+        texto = f"{ic[0]} {b.text}" if ic else b.text
+        return b.model_copy(update={"icon_custom_emoji_id": None, "text": texto})
+
+    rows = [[_fix(b) for b in row] for row in markup.inline_keyboard]
     return markup.model_copy(update={"inline_keyboard": rows})
 
 
@@ -135,7 +145,8 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
                         update={
                             "text": render(b.text, lang, hide=hide),
                             "style": b.style or COR_BOTOES,
-                            **_icone_botao(b),
+                            **_icone_botao(b.model_copy(
+                                update={"text": render(b.text, lang, hide=hide)})),
                         }
                     )
                     for b in row

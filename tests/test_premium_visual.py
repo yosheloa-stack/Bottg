@@ -51,3 +51,52 @@ def test_pix_codigo_intacto():
     codigo = "00020126580014BR.GOV.BCB.PIX" + "x" * 80
     t = decorar_texto(f"<b>PIX gerado</b>\nValor: <b>R$ 10,00</b>\n<code>{codigo}</code>")
     assert codigo in t
+
+
+def test_dono_nao_reconhecido_emoji_comum_visivel():
+    from app import premium
+    from app.outgoing import _icone_botao, _sem_premium_markup
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    premium.definir_dono_reconhecido(False)
+    try:
+        t = decorar_texto("<b>LIKES ENVIADOS</b>\nID: <code>123</code>\nEnviados: <b>+220</b>")
+        assert "<tg-emoji" not in t and "❤️" in t  # comum visível, igual função
+        b = InlineKeyboardButton(text="Auto Like 220", callback_data="shop:auto220")
+        assert _icone_botao(b) == {"text": "🔁 Auto Like 220"}
+        # recusa: ícone animado vira emoji comum no botão, nunca some
+        b2 = InlineKeyboardButton(text="Adicionar saldo", callback_data="shop:balance",
+                                  icon_custom_emoji_id="5258204546391351475")
+        m = _sem_premium_markup(InlineKeyboardMarkup(inline_keyboard=[[b2]]))
+        assert m.inline_keyboard[0][0].text == "💰 Adicionar saldo"
+        assert m.inline_keyboard[0][0].icon_custom_emoji_id is None
+    finally:
+        premium.definir_dono_reconhecido(None)
+
+
+def test_sonda_dono_reconhecido_e_nao():
+    import asyncio
+    from types import SimpleNamespace
+    from app import premium
+
+    class BotFake:
+        def __init__(self, entidades):
+            self.entidades = entidades
+            self.apagou = False
+
+        async def send_message(self, chat_id, text, entities=None, **kw):
+            return SimpleNamespace(message_id=1, entities=self.entidades)
+
+        async def delete_message(self, chat_id, message_id):
+            self.apagou = True
+
+    try:
+        bot = BotFake([SimpleNamespace(type="custom_emoji")])
+        assert asyncio.run(premium.sondar_dono(bot, [111])) is True
+        assert premium.dono_reconhecido() is True and bot.apagou
+        bot = BotFake([])  # Telegram apagou em silêncio
+        assert asyncio.run(premium.sondar_dono(bot, [111])) is False
+        assert premium.dono_reconhecido() is False
+        assert asyncio.run(premium.sondar_dono(bot, [])) is False
+    finally:
+        premium.definir_dono_reconhecido(None)

@@ -928,7 +928,7 @@ async def main() -> None:
 
     # Saída: idioma do usuário + visual Premium (emoji animado = função).
     bot.session.middleware(OutgoingTextMiddleware(db, config.admin_ids))
-    asyncio.create_task(validar_premium(bot))
+    asyncio.create_task(validar_premium(bot, config.admin_ids))
 
     dp = Dispatcher()
     dp.update.outer_middleware(UserLanguageMiddleware(db))

@@ -38,6 +38,21 @@ ICONES: dict[str, tuple[str, str]] = {
 
 DIVISORIA = "━" * 20
 
+# Sonda do boot: True = Telegram reconheceu Premium do dono NESTE bot
+# (custom emoji volta na entidade); False = apagou em silêncio, então
+# texto/botão saem com emoji comum VISÍVEL igual à função — nunca sem
+# emoji (correção Yosh 17/12 20:05). None = sonda ainda não rodou.
+_dono_reconhecido: bool | None = None
+
+
+def dono_reconhecido() -> bool | None:
+    return _dono_reconhecido
+
+
+def definir_dono_reconhecido(valor: bool | None) -> None:
+    global _dono_reconhecido
+    _dono_reconhecido = valor
+
 
 def ligado() -> bool:
     return os.environ.get("BOTTG_PREMIUM_VISUAL", "1") != "0"
@@ -66,7 +81,7 @@ def emoji_premium(chave: str) -> str:
     if not ic:
         return ""
     emoji, cid = ic
-    if ligado() and cid:
+    if ligado() and cid and _dono_reconhecido is not False:
         return f'<tg-emoji emoji-id="{cid}">{emoji}</tg-emoji>'
     return emoji
 
@@ -272,8 +287,53 @@ def tem_premium(texto: str | None, markup=None) -> bool:
     )
 
 
-async def validar_premium(bot) -> dict:
-    """Boot: valida IDs via getCustomEmojiStickers e loga o exato."""
+async def sondar_dono(bot, admin_ids=()) -> bool:
+    """Prova definitiva: manda custom emoji pro dono e confere se o
+    Telegram devolve a entidade. Apagou = Premium do dono não
+    reconhecido neste bot -> emoji comum visível em tudo."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    if not ligado():
+        definir_dono_reconhecido(False)
+        return False
+    emoji, cid = icone("likes")
+    for admin_id in admin_ids or ():
+        try:
+            from aiogram.types import MessageEntity
+
+            msg = await bot.send_message(
+                int(admin_id),
+                f"{emoji} sonda premium",
+                entities=[MessageEntity(
+                    type="custom_emoji", offset=0, length=2,
+                    custom_emoji_id=cid,
+                )],
+                disable_notification=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - tenta próximo dono
+            log.warning("[premium] sonda dono %s falhou: %s", admin_id, exc)
+            continue
+        reconhecido = any(
+            getattr(e, "type", None) == "custom_emoji"
+            for e in (getattr(msg, "entities", None) or [])
+        )
+        definir_dono_reconhecido(reconhecido)
+        log.info("[premium] dono reconhecido %s", "sim" if reconhecido else "nao")
+        try:
+            await bot.delete_message(int(admin_id), msg.message_id)
+        except Exception:  # noqa: BLE001
+            pass
+        return reconhecido
+    # Sem dono alcançável: garante emoji visível (comum) em vez de
+    # ícone animado que pode sumir em silêncio.
+    definir_dono_reconhecido(False)
+    log.warning("[premium] dono reconhecido nao (sonda sem dono alcancavel); emoji comum visivel")
+    return False
+
+
+async def validar_premium(bot, admin_ids=()) -> dict:
+    """Boot: valida IDs via getCustomEmojiStickers e sonda o dono."""
     import logging
 
     ids = sorted({icone(k)[1] for k in ICONES if icone(k) and icone(k)[1]})
@@ -286,7 +346,11 @@ async def validar_premium(bot) -> dict:
             len(ok), len(ids),
             f" invalidos={','.join(faltando)}" if faltando else "",
         )
-        return {"ok": len(ok), "total": len(ids), "faltando": faltando}
+        dono = await sondar_dono(bot, admin_ids)
+        return {"ok": len(ok), "total": len(ids), "faltando": faltando,
+                "dono_reconhecido": dono}
     except Exception as exc:  # noqa: BLE001 - diagnóstico nunca trava boot
         logging.getLogger(__name__).warning("[premium] validacao falhou: %s", exc)
-        return {"ok": 0, "total": len(ids), "erro": str(exc)}
+        dono = await sondar_dono(bot, admin_ids)
+        return {"ok": 0, "total": len(ids), "erro": str(exc),
+                "dono_reconhecido": dono}
