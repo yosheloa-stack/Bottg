@@ -213,6 +213,44 @@ def validate_notification_url(
     return True, "ok"
 
 
+def mp_error_message(data: dict) -> str:
+    """Extrai código+mensagem do erro do MP em qualquer formato conhecido.
+
+    Orders API devolve ``{"errors": [{"code": ..., "message": ...}]}``;
+    Payments API devolve ``{"message": ..., "error": ..., "cause": [...]}``.
+    Sem isso o log só mostrava "erro desconhecido" (pedido #252, 17/12).
+    """
+    if not isinstance(data, dict):
+        return "erro desconhecido"
+    parts: list[str] = []
+    errors = data.get("errors")
+    if isinstance(errors, list):
+        for err in errors[:3]:
+            if isinstance(err, dict):
+                code = str(err.get("code") or "").strip()
+                msg = str(err.get("message") or err.get("description") or "").strip()
+                parts.append(f"{code}: {msg}".strip(": ") if code or msg else "")
+            elif err:
+                parts.append(str(err))
+    elif isinstance(errors, dict):
+        for code, msg in list(errors.items())[:3]:
+            parts.append(f"{code}: {msg}")
+    cause = data.get("cause")
+    if isinstance(cause, list):
+        for item in cause[:3]:
+            if isinstance(item, dict):
+                code = str(item.get("code") or "").strip()
+                desc = str(item.get("description") or item.get("message") or "").strip()
+                if code or desc:
+                    parts.append(f"{code}: {desc}".strip(": "))
+    for key in ("message", "error"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+    text = " | ".join(part for part in parts if part)
+    return text[:300] or "erro desconhecido"
+
+
 def build_pix_payload(
     amount: Decimal,
     external_reference: str,
@@ -746,7 +784,7 @@ class MercadoPagoGateway(PaymentGateway):
 
         logical_attempt = int(attempt) if attempt else total_existing + 1
         charge = await self._create_pix_once(
-            amount, reference, payer_email, logical_attempt
+            amount, reference, payer_email, logical_attempt, description
         )
         # Se a chave determinística devolveu uma cobrança já vencida
         # (busca de reconciliação indisponível), gera a próxima
@@ -763,8 +801,60 @@ class MercadoPagoGateway(PaymentGateway):
         self._charges[cache_key] = charge
         return charge
 
+
+    async def _create_pix_classic(
+        self, amount: Decimal, reference: str, payer_email: str,
+        attempt: int, description: str = "",
+    ) -> MpPixCharge:
+        """Fallback Payments API (/v1/payments) quando a Orders recusa.
+
+        Mesma idempotência determinística (variante "classic"): retry do
+        mesmo pedido nunca cria segunda cobrança. Status/polling já sabem
+        ler payment_id numérico (get_payment_details).
+        """
+        expires = datetime.now(_TZ_BR) + timedelta(minutes=PIX_EXPIRATION_MINUTES)
+        payload: dict[str, Any] = {
+            "transaction_amount": float(Decimal(amount).quantize(Decimal("0.01"))),
+            "description": (description or f"Pedido #{reference}")[:255],
+            "payment_method_id": "pix",
+            "external_reference": str(reference),
+            "date_of_expiration": expires.strftime("%Y-%m-%dT%H:%M:%S.000-03:00"),
+            "payer": {"email": payer_email or "cliente@bottg.com"},
+        }
+        if self._notification_url and not self.notification_url_rejected_by_mp:
+            payload["notification_url"] = self._notification_url
+        key = deterministic_idempotency_key(
+            reference, amount, attempt=attempt, variant="classic"
+        )
+        status, data, headers = await self._request(
+            "POST", f"{API_URL}/v1/payments", json_body=payload,
+            headers=self._headers(idempotency_key=key),
+        )
+        if status in (200, 201) and data.get("id"):
+            tx = ((data.get("point_of_interaction") or {}).get("transaction_data") or {})
+            qr_code = tx.get("qr_code") or ""
+            if qr_code:
+                details = details_from_mp_data(str(data["id"]), data, is_order=False)
+                return MpPixCharge(
+                    payment_id=str(data["id"]),
+                    status=details.status,
+                    qr_code=qr_code,
+                    qr_code_base64=tx.get("qr_code_base64") or "",
+                    ticket_url=tx.get("ticket_url") or "",
+                    amount=Decimal(amount).quantize(Decimal("0.01")),
+                    expires_at=int(details.expires_at or expires.timestamp()),
+                    external_reference=reference,
+                    idempotency_key=key,
+                )
+        if status == 429:
+            self._register_rate_limit(headers.get("Retry-After"))
+        raise RuntimeError(
+            f"Mercado Pago retornou {status}: {mp_error_message(data)}"
+        )
+
     async def _create_pix_once(
-        self, amount: Decimal, reference: str, payer_email: str, attempt: int
+        self, amount: Decimal, reference: str, payer_email: str, attempt: int,
+        description: str = "",
     ) -> MpPixCharge:
         notification_url = (
             "" if self.notification_url_rejected_by_mp else self._notification_url
@@ -809,9 +899,7 @@ class MercadoPagoGateway(PaymentGateway):
                     )
                 return charge
 
-            message = str(
-                data.get("message") or data.get("error") or "erro desconhecido"
-            )[:200]
+            message = mp_error_message(data)
             if (
                 status == 400
                 and notification_url
@@ -836,6 +924,17 @@ class MercadoPagoGateway(PaymentGateway):
             logger.error(
                 "Falha ao criar PIX MP (%s) pedido=%s: %s", status, reference, message
             )
+            if status == 400:
+                # Orders recusou a cobrança (ex.: pedido #252 em 17/12,
+                # 400 sem detalhe legível): tenta a Payments API clássica
+                # com a mesma referência/idempotência antes de desistir.
+                logger.warning(
+                    "Orders API recusou (400) pedido=%s; tentando Pix "
+                    "clássico /v1/payments", reference,
+                )
+                return await self._create_pix_classic(
+                    amount, reference, payer_email, attempt, description
+                )
             raise RuntimeError(f"Mercado Pago retornou {status}: {message}")
         raise RuntimeError("Mercado Pago não criou o PIX após as tentativas seguras.")
 
