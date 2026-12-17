@@ -37,6 +37,40 @@ ICONES: dict[str, tuple[str, str]] = {
     "livro": ("📚", "5350481781306958339"),  # livros Topics colorido animado
 }
 
+# Letras do titulo (Yosh 17/12 20:30 "pra letras nao tem?"): pack
+# ABC Emoji, letras latinas bold arredondadas em gradiente azul animado
+# (legivel, mesma cor do botao principal). Fallback da tag e o emoji do
+# pack (🔤, exigencia Bot API); sem_premium_texto devolve a LETRA.
+LETRAS: dict[str, str] = {
+    "A": "5226734466315067436",
+    "B": "5330453760395191684",
+    "C": "5330523098347218561",
+    "D": "5361630910816984823",
+    "E": "5332587336939084375",
+    "F": "5330369145244491360",
+    "G": "5361861335812416268",
+    "H": "5330133162561380231",
+    "I": "5381808177547321132",
+    "J": "5330383228442258084",
+    "K": "5330026574357996347",
+    "L": "5332396623211274002",
+    "M": "5332321341024508571",
+    "N": "5359736027080565026",
+    "O": "5361583176550457135",
+    "P": "5361909160273255840",
+    "Q": "5361948540828393629",
+    "R": "5332514996804918116",
+    "S": "5332807088940785741",
+    "T": "5332558333024934589",
+    "U": "5330069773139059849",
+    "V": "5395613572531232916",
+    "W": "5332308237079288987",
+    "X": "5332575697577714724",
+    "Y": "5332648110726323166",
+    "Z": "5330309934825351007",
+}
+_LETRA_POR_ID = {v: k for k, v in LETRAS.items()}
+
 DIVISORIA = "━" * 20
 BRILHO = ("✨", "4999015678238262018")  # sparkles Various Animations
 
@@ -86,6 +120,21 @@ def emoji_premium(chave: str) -> str:
     if ligado() and cid and _dono_reconhecido is not False:
         return f'<tg-emoji emoji-id="{cid}">{emoji}</tg-emoji>'
     return emoji
+
+
+def titulo_letras(texto: str) -> str:
+    """Nome do bot em letras animadas coloridas (so titulo curto).
+
+    Desligado/dono nao reconhecido = nome comum legivel. Caractere fora
+    A-Z sai comum. Titulo longo nao vira letra (quebra linha/feio)."""
+    limpo = (texto or "").strip()
+    if not limpo or len(limpo) > 16 or not ligado() or _dono_reconhecido is False:
+        return f"<b>{limpo}</b>" if limpo else ""
+    saida = []
+    for ch in limpo.upper():
+        cid = LETRAS.get(ch)
+        saida.append(f'<tg-emoji emoji-id="{cid}">🔤</tg-emoji>' if cid else ch)
+    return "".join(saida)
 
 
 def divisoria(chave: str = "likes") -> str:
@@ -291,6 +340,8 @@ def decorar_texto(texto: str) -> str:
             primeira = True
         else:
             primeira = False
+        if primeira and limpo.lower() == "aurora system":
+            saida[-1] = titulo_letras(limpo)
         if (
             primeira
             and not titulo_decorado
@@ -308,8 +359,10 @@ def decorar_texto(texto: str) -> str:
 
 
 def sem_premium_texto(texto: str) -> str:
-    """Fallback: tg-emoji vira o emoji comum de dentro da tag."""
-    return re.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", texto or "")
+    """Fallback: tg-emoji vira o emoji comum; letra vira a letra."""
+    def _troca(m):
+        return _LETRA_POR_ID.get(m.group(1), m.group(2))
+    return re.sub(r'<tg-emoji emoji-id="(\d+)">(.*?)</tg-emoji>', _troca, texto or "")
 
 
 def tem_premium(texto: str | None, markup=None) -> bool:
@@ -378,7 +431,7 @@ async def validar_premium(bot, admin_ids=()) -> dict:
     """Boot: valida IDs via getCustomEmojiStickers e sonda o dono."""
     import logging
 
-    ids = sorted({icone(k)[1] for k in ICONES if icone(k) and icone(k)[1]})
+    ids = sorted({icone(k)[1] for k in ICONES if icone(k) and icone(k)[1]} | set(LETRAS.values()))
     try:
         stickers = await bot.get_custom_emoji_stickers(custom_emoji_ids=ids)
         ok = {str(s.custom_emoji_id) for s in stickers or []}

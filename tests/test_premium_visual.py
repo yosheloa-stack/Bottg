@@ -110,3 +110,12 @@ def test_cores_e_label_curta():
     assert estilo_botao("Suporte") is None
     assert label_curta("Adicionar saldo") == "Recarregar"
     assert label_curta("Minha conta") == "Conta"
+
+
+def test_titulo_letras_aurora_e_fallback():
+    from app.premium import titulo_letras
+    t = titulo_letras("Aurora System")
+    assert t.count("<tg-emoji") == 12 and "5226734466315067436" in t  # A
+    assert sem_premium_texto(t) == "AURORA SYSTEM"  # fallback legivel
+    w = decorar_texto(WELCOME.format(shop_name="Aurora System", name="Yosh"))
+    assert w.split("\n")[0].count("<tg-emoji") == 12
