@@ -238,7 +238,12 @@ def activation_text(
     per_send: str,
     next_send_ts: int | None = None,
     footer: str | None = None,
+    nickname: str | None = None,
+    level: int | None = None,
+    likes_before: int | None = None,
 ) -> str:
+    """Comprovante de cadastro: nick/nível/likes só quando a verificação
+    de ID retornou — campo ausente é omitido, nunca inventado."""
     from app.database.db import next_autolike_send_epoch
 
     now = datetime.now(BRAZIL_TZ)
@@ -251,12 +256,24 @@ def activation_text(
         f"<b>{bold('AUTOLIKE REGISTERED')}</b> ",
         f"<b>{bold('PLAN ACTIVATED')}</b> ",
         f"{bold('PLAN')} <b>{bold(plan)}</b>",
-        f"{bold('ID')} <code>{html.escape(str(uid))}</code>",
+    ]
+    if nickname:
+        lines.append(
+            f"{bold('NAME')} ㅤ<b>{html.escape(str(nickname))}</b>"
+        )
+    lines.append(f"{bold('ID')} <code>{html.escape(str(uid))}</code>")
+    if level is not None:
+        lines.append(f"{bold('LEVEL')} {int(level)}")
+    lines += [
         f"{bold('SERVER')} {region_flag(region)} {html.escape(region)}",
-        f"{bold('DAYS')} {int(days)}",
+        f"{bold('TOTAL DAYS')} {int(days)}",
         f"{bold('PER SEND')} {html.escape(per_send)}",
         f"{bold('FREQUENCY')} 1x/dia",
         f"{bold('PROGRESS')} {progress_bar(0, max(1, int(days)))} (0/{int(days)})",
+    ]
+    if likes_before is not None:
+        lines.append(f"{bold('BEFORE LIKES')} {_fmt(int(likes_before))}")
+    lines += [
         f"{bold('FIRST SEND')} {nxt.strftime('%d/%m/%Y')} • {nxt.strftime('%H:%M')}",
         f"{bold('TIME (BR)')} {now.strftime('%d/%m/%Y')} • {now.strftime('%H:%M')}",
     ]

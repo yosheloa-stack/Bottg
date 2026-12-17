@@ -188,7 +188,7 @@ _CALLBACKS_LIKE_EXATOS = {
 _CALLBACKS_LIKE_PREFIXOS = (
     "days:",        # escolher dias de Auto Like 220/500/720/2220
     "dayscustom:",  # dias personalizados de Auto Like
-    "alreg:",       # ativar Auto Like pago (confirmar região BR)
+    "alreg:",       # ativar Auto Like pago (confirmar região)
     "ls2k:now:",    # enviar 2K legado agora
     "ls2k:reserve:",  # reservar 2K legado
 )

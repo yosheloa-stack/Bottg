@@ -56,6 +56,7 @@ CAMINHO_FREEFIRELIKES220 = "/api/bottg/freefirelikes220"
 CAMINHO_USERBOT2000 = "/api/bottg/userbot2000"
 CAMINHO_FFHUB500 = "/api/bottg/ffhub500"
 CAMINHO_STATUS = "/api/bottg/status"
+CAMINHO_INFO = "/api/bottg/info"
 # Scarpe no Bottg é só 500 (720 etapa 1). 2000 nunca: segunda etapa do
 # 2220 é userbot2000 e o 2000 avulso foi removido da venda.
 QUANTIDADES_SCARPE = (500,)
@@ -92,6 +93,34 @@ class EtapaResult:
 ReservaResult = EtapaResult
 
 
+@dataclass
+class InfoResult:
+    """Verificação de ID pela API de info própria da kasane.
+
+    encontrado=False + indisponivel=False = o jogo não devolveu esse ID
+    em nenhuma região sondada. indisponivel=True = não deu pra conferir
+    (nunca afirmar que o ID não existe). Campo ausente sai None.
+    """
+
+    encontrado: bool = False
+    nick: str | None = None
+    regiao: str | None = None
+    nivel: int | None = None
+    likes: int | None = None
+    bloqueada: bool = False
+    indisponivel: bool = False
+    erro: str | None = None
+
+
+# Regiões bloqueadas (Yosh 17/12: todas menos Rússia e Índia).
+# CIS = servidor da Rússia no jogo; IND/IN = Índia.
+REGIOES_BLOQUEADAS = {"RU", "CIS", "IND", "IN"}
+
+
+def regiao_bloqueada(regiao) -> bool:
+    return str(regiao or "").strip().upper() in REGIOES_BLOQUEADAS
+
+
 def _num(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -106,6 +135,30 @@ def _texto(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+async def _chama_com_regiao(fn, *args, region: str | None = None, **kwargs):
+    """Chama etapa nova com region=; fake antigo sem o parâmetro segue."""
+    import inspect
+
+    try:
+        aceita = "region" in inspect.signature(fn).parameters or any(
+            p.kind == p.VAR_KEYWORD
+            for p in inspect.signature(fn).parameters.values()
+        )
+    except (TypeError, ValueError):
+        aceita = True
+    if aceita and region:
+        return await fn(*args, region=region, **kwargs)
+    return await fn(*args, **kwargs)
+
+
+def _extra_regiao(chave_idempotencia: str, region: str | None) -> dict[str, Any]:
+    extra: dict[str, Any] = {"chave_idempotencia": str(chave_idempotencia)}
+    regiao = str(region or "").strip().upper()
+    if regiao:
+        extra["regiao"] = regiao
+    return extra
 
 
 class KasaneEtapasApi:
@@ -140,16 +193,18 @@ class KasaneEtapasApi:
         self._base = (value or "").strip().rstrip("/")
 
     async def reserva220(
-        self, game_id: str, chave_idempotencia: str
+        self, game_id: str, chave_idempotencia: str,
+        region: str | None = None,
     ) -> EtapaResult:
         """Reserva 220 (primeira etapa do Auto Like 2220)."""
         return await self._post(
             CAMINHO_RESERVA220, "Reserva 220", game_id,
-            {"chave_idempotencia": str(chave_idempotencia)},
+            _extra_regiao(chave_idempotencia, region),
         )
 
     async def userbot2000(
-        self, game_id: str, chave_idempotencia: str
+        self, game_id: str, chave_idempotencia: str,
+        region: str | None = None,
     ) -> EtapaResult:
         """Grande 2.000 do 2220 via kasane (userbot Telegram / FFD VIP).
 
@@ -158,11 +213,12 @@ class KasaneEtapasApi:
         """
         return await self._post(
             CAMINHO_USERBOT2000, "Userbot 2000", game_id,
-            {"chave_idempotencia": str(chave_idempotencia)},
+            _extra_regiao(chave_idempotencia, region),
         )
 
     async def scarpe(
-        self, game_id: str, quantidade: int, chave_idempotencia: str
+        self, game_id: str, quantidade: int, chave_idempotencia: str,
+        region: str | None = None,
     ) -> EtapaResult:
         """Scarpe via kasane: só 500 (primeira etapa do 720), uma vez."""
         if int(quantidade) not in QUANTIDADES_SCARPE:
@@ -174,26 +230,91 @@ class KasaneEtapasApi:
             CAMINHO_SCARPE, f"Scarpe {int(quantidade)}", game_id,
             {
                 "quantidade": int(quantidade),
-                "chave_idempotencia": str(chave_idempotencia),
+                **_extra_regiao(chave_idempotencia, region),
             },
         )
 
     async def freefirelikes220(
-        self, game_id: str, chave_idempotencia: str
+        self, game_id: str, chave_idempotencia: str,
+        region: str | None = None,
     ) -> EtapaResult:
         """FreeFireLikes 220 (segunda etapa do Auto Like 720)."""
         return await self._post(
             CAMINHO_FREEFIRELIKES220, "FreeFireLikes 220", game_id,
-            {"chave_idempotencia": str(chave_idempotencia)},
+            _extra_regiao(chave_idempotencia, region),
         )
 
     async def ffhub500(
-        self, game_id: str, chave_idempotencia: str
+        self, game_id: str, chave_idempotencia: str,
+        region: str | None = None,
     ) -> EtapaResult:
         """Auto Like 500: FFHub 500-1000 via kasane (a chave fica lá)."""
         return await self._post(
             CAMINHO_FFHUB500, "FFHub 500", game_id,
-            {"chave_idempotencia": str(chave_idempotencia)},
+            _extra_regiao(chave_idempotencia, region),
+        )
+
+    async def info(self, game_id: str) -> InfoResult:
+        """Verifica o ID na API de info própria da kasane (só leitura).
+
+        POST /api/bottg/info {id} -> {ok, encontrado, nick, regiao,
+        nivel, likes, bloqueada, indisponivel}. Kasane antiga sem a
+        rota (404), rede/timeout ou nao_configurado = indisponivel
+        (quem chama oferece tentar de novo ou declarar a região).
+        """
+        alvo = re.sub(r"\D", "", str(game_id or ""))
+        if not re.fullmatch(r"\d{5,20}", alvo):
+            return InfoResult(erro="ID inválido")
+        if not self.configured:
+            return InfoResult(
+                indisponivel=True,
+                erro="Verificação de ID não configurada (kasane).",
+            )
+        headers = {
+            "x-service-key": self._key,
+            "Content-Type": "application/json",
+        }
+        try:
+            if self._transport is not None:
+                status, payload = await self._transport(
+                    self._base + CAMINHO_INFO, headers, {"id": alvo}, 90.0
+                )
+            else:
+                timeout = aiohttp.ClientTimeout(total=90, connect=15)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.post(
+                        self._base + CAMINHO_INFO,
+                        json={"id": alvo},
+                        headers=headers,
+                    ) as resp:
+                        try:
+                            payload = await resp.json(content_type=None)
+                        except Exception:  # noqa: BLE001
+                            payload = None
+                        status = resp.status
+        except Exception as exc:  # noqa: BLE001 - rede/timeout = indisponível
+            logger.warning(
+                "Info ID sem resposta | id=%s erro=%s", alvo, type(exc).__name__
+            )
+            return InfoResult(
+                indisponivel=True, erro="Não deu pra conferir o ID agora."
+            )
+        if status != 200 or not isinstance(payload, dict):
+            logger.warning("Info ID indisponível | id=%s http=%s", alvo, status)
+            return InfoResult(
+                indisponivel=True, erro="Não deu pra conferir o ID agora."
+            )
+        regiao = _texto(payload.get("regiao"))
+        return InfoResult(
+            encontrado=bool(payload.get("encontrado")),
+            nick=_texto(payload.get("nick")),
+            regiao=regiao.upper() if regiao else None,
+            nivel=_num(payload.get("nivel")),
+            likes=_num(payload.get("likes")),
+            bloqueada=bool(payload.get("bloqueada"))
+            or regiao_bloqueada(regiao),
+            indisponivel=bool(payload.get("indisponivel")),
+            erro=_texto(payload.get("erro")),
         )
 
     async def status(self) -> dict[str, bool] | None:
@@ -423,7 +544,7 @@ def _medido_etapa(result: EtapaResult) -> int | None:
     return min(candidatos) if candidatos else None
 
 
-def _shim(result: EtapaResult, rotulo: str) -> EtapaShimResult:
+def _shim(result: EtapaResult, rotulo: str, region: str | None = None) -> EtapaShimResult:
     medido = _medido_etapa(result)
     data: dict[str, Any] = {
         "nickname": result.nick,
@@ -431,7 +552,7 @@ def _shim(result: EtapaResult, rotulo: str) -> EtapaShimResult:
         "likes_after": result.depois,
         "likes_sent": medido if medido is not None else 0,
         "likes_confirmed": medido,
-        "region": "BR",
+        "region": str(region or "BR").upper(),
         "nao_configurado": bool(result.nao_configurado),
     }
     if result.nao_configurado:
@@ -481,8 +602,10 @@ class Kasane220Api:
         chave = chave_idempotencia or (
             f"bottg-like220:{game_id}:{_uuid.uuid4().hex}"
         )
-        result = await self._etapas.freefirelikes220(str(game_id), chave)
-        return _shim(result, "Auto Like 220")
+        result = await _chama_com_regiao(
+            self._etapas.freefirelikes220, str(game_id), chave, region=region
+        )
+        return _shim(result, "Auto Like 220", region)
 
 
 class Kasane500Api:
@@ -504,9 +627,12 @@ class Kasane500Api:
         game_id: str,
         *,
         chave_idempotencia: str | None = None,
+        region: str | None = None,
     ) -> EtapaShimResult:
         chave = chave_idempotencia or (
             f"bottg500-avulso:{game_id}:{_uuid.uuid4().hex}"
         )
-        result = await self._etapas.ffhub500(str(game_id), chave)
-        return _shim(result, "Auto Like 500")
+        result = await _chama_com_regiao(
+            self._etapas.ffhub500, str(game_id), chave, region=region
+        )
+        return _shim(result, "Auto Like 500", region)

@@ -598,9 +598,11 @@ def _normaliza_segunda_etapa(bruto: Any) -> _Etapa:
     )
 
 
-async def _chama_scarpe(fn: Any, game_id: str, qtd: int, chave: str):
-    """scarpe_fn novo recebe a chave de idempotência; mock antigo (2 args)
-    continua válido."""
+async def _chama_scarpe(
+    fn: Any, game_id: str, qtd: int, chave: str, region: str | None = None
+):
+    """scarpe_fn novo recebe chave de idempotência e região detectada;
+    mock antigo (2 args, sem region) continua válido."""
     import inspect
 
     try:
@@ -612,11 +614,16 @@ async def _chama_scarpe(fn: Any, game_id: str, qtd: int, chave: str):
         aceita_chave = len(params) >= 3 or any(
             p.kind == p.VAR_POSITIONAL for p in sig.parameters.values()
         )
+        aceita_region = "region" in sig.parameters or any(
+            p.kind == p.VAR_KEYWORD for p in sig.parameters.values()
+        )
     except (TypeError, ValueError):
         aceita_chave = True
+        aceita_region = True
+    kwargs = {"region": region} if aceita_region and region else {}
     if aceita_chave:
-        return await fn(game_id, qtd, chave)
-    return await fn(game_id, qtd)
+        return await fn(game_id, qtd, chave, **kwargs)
+    return await fn(game_id, qtd, **kwargs)
 
 
 async def _chama_userbot(fn: Any, game_id: str, chave: str):

@@ -71,6 +71,22 @@ from app.services.autolike2220 import (
 
 logger = logging.getLogger(__name__)
 
+
+async def _chama_ffl(fn, game_id: str, chave: str, region: str | None = None):
+    """ffl_fn novo aceita region=; mock antigo (2 args) continua válido."""
+    import inspect
+
+    try:
+        aceita = "region" in inspect.signature(fn).parameters or any(
+            p.kind == p.VAR_KEYWORD
+            for p in inspect.signature(fn).parameters.values()
+        )
+    except (TypeError, ValueError):
+        aceita = True
+    if aceita and region:
+        return await fn(game_id, chave, region=region)
+    return await fn(game_id, chave)
+
 PROVIDER = "kasane720"
 META_PRIMEIRA_ETAPA = 500
 META_SEGUNDA_ETAPA = 220
@@ -630,6 +646,7 @@ class Orquestrador720:
             bruto = await _chama_scarpe(
                 self._scarpe_fn, game_id, META_PRIMEIRA_ETAPA,
                 f"{chave}:scarpe500",
+                region=str(assinatura.get("region") or "BR").upper(),
             )
             scarpe = _normaliza_reserva(bruto)
         except Exception as exc:  # noqa: BLE001 - exceção = incerto
@@ -687,7 +704,10 @@ class Orquestrador720:
             ffl_antes=ffl_antes,
         )
         try:
-            bruto = await self._ffl_fn(game_id, f"{chave}:ffl220")
+            bruto = await _chama_ffl(
+                self._ffl_fn, game_id, f"{chave}:ffl220",
+                region=str(assinatura.get("region") or "BR").upper(),
+            )
             ffl = _normaliza_reserva(bruto)
         except Exception as exc:  # noqa: BLE001 - exceção = incerto
             logger.exception("Auto Like 720: ffl_fn levantou exceção")

@@ -95,7 +95,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invalid_days": "Envie somente um número de <b>1 a 90</b>.",
         "orders_title": "<b>MEUS PEDIDOS</b>",
         "orders_empty": "<b>MEUS PEDIDOS</b>\n━━━━━━━━━━━━━━━━━━━━\nVocê ainda não tem pedidos.\n\nToque em <b>Comprar</b> no menu para fazer o primeiro.",
-        "region_br_only": "Os envios de Auto Like funcionam somente para contas da região <b>BR</b> (Brasil) no momento.",
+        "region_br_only": "Os envios de Auto Like funcionam para <b>todas as regiões, menos Rússia e Índia</b>.",
         "btn_back": "‹ Menu",
         "language_title": (
             "<b>IDIOMA</b>\n"
@@ -174,7 +174,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invalid_days": "Envía solo un número de <b>1 a 90</b>.",
         "orders_title": "<b>MIS PEDIDOS</b>",
         "orders_empty": "<b>MIS PEDIDOS</b>\n━━━━━━━━━━━━━━━━━━━━\nAún no tienes pedidos.\n\nToca <b>Comprar</b> en el menú para hacer el primero.",
-        "region_br_only": "Los envíos de Auto Like funcionan solo para cuentas de la región <b>BR</b> (Brasil) por el momento.",
+        "region_br_only": "Los envíos de Auto Like funcionan para <b>todas las regiones, menos Rusia e India</b>.",
         "btn_back": "‹ Menú",
         "language_title": (
             "<b>IDIOMA</b>\n"
@@ -253,7 +253,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invalid_days": "Send only a number from <b>1 to 90</b>.",
         "orders_title": "<b>MY ORDERS</b>",
         "orders_empty": "<b>MY ORDERS</b>\n━━━━━━━━━━━━━━━━━━━━\nYou don't have any orders yet.\n\nTap <b>Buy</b> in the menu to place your first one.",
-        "region_br_only": "Auto Like sends currently work only for <b>BR</b> (Brazil) region accounts.",
+        "region_br_only": "Auto Like sends work for <b>every region except Russia and India</b>.",
         "btn_back": "‹ Menu",
         "language_title": (
             "<b>LANGUAGE</b>\n"

@@ -55,6 +55,7 @@ async def cmd_owner_autolike(
     db: Database,
     kasane500_api,
     bot: Bot,
+    kasane_etapas=None,
 ) -> None:
     owner_id = await resolve_owner_id(message, bot, config)
     if owner_id is None:
@@ -66,7 +67,7 @@ async def cmd_owner_autolike(
         await message.reply(
             "<b>AUTO LIKE • DONO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Ativar (região BR):\n"
+            "Ativar (todas as regiões, menos Rússia e Índia; região detectada na verificação de ID ou informada no fim):\n"
             "<code>/autolike 220 ID DIAS</code> — 220 likes/dia às 04:10\n"
             "<code>/autolike 500 ID DIAS</code> — aprox. 500 a 1.000 likes/dia às 04:10\n"
             "<code>/autolike 720 ID DIAS</code> — 720 likes/dia às 13:01\n"
@@ -79,7 +80,7 @@ async def cmd_owner_autolike(
             "<code>/autolike status ID</code>\n"
             "<code>/autolike cancel ID</code>\n"
             "<code>/removerid</code> — remover ID de qualquer plano\n\n"
-            "1 envio por dia, região BR.\n"
+            "1 envio por dia, todas as regiões menos Rússia e Índia.\n"
             "Mesmo ID + mesmo plano: os dias somam, sem duplicar envio."
         )
         return
@@ -246,15 +247,29 @@ async def cmd_owner_autolike(
         await message.reply(f"Use entre <b>1 e {max_days} dias</b>.")
         return
 
-    region = rest[2].upper() if len(rest) >= 3 else "BR"
-    if region != "BR":
-        # O envio diário não recebe outra região: trava BR dizendo na tela.
+    # Região: informada no comando ou detectada na verificação de ID
+    # (info própria). Todas menos Rússia e Índia.
+    from app.handlers.paid_autolike import _verificar_id
+    from app.services.kasane_etapas import regiao_bloqueada
+
+    region = rest[2].upper() if len(rest) >= 3 else None
+    info = await _verificar_id(kasane_etapas, uid)
+    if info.encontrado and (info.bloqueada or regiao_bloqueada(info.regiao)):
         await message.reply(
-            "<b>Região não disponível.</b>\n\n"
-            "Os envios de Auto Like funcionam somente para contas da "
-            "região <b>BR</b> no momento. Nada foi ativado."
+            "<b>Região não atendida.</b>\n\n"
+            f"A conta <code>{uid}</code> é da região "
+            f"<b>{info.regiao}</b> (Rússia/Índia). Nada foi ativado."
         )
         return
+    if region and regiao_bloqueada(region):
+        await message.reply(
+            "<b>Região não atendida.</b>\n\n"
+            "Os envios de Auto Like funcionam para todas as regiões, "
+            "menos <b>Rússia e Índia</b>. Nada foi ativado."
+        )
+        return
+    if not region:
+        region = str(info.regiao or "BR").upper() if info.encontrado else "BR"
 
     provider = {"220": "autosystem", "500": "ffhub", "720": "kasane720", "2220": "reserva2220"}[plan]
     plan_label, per_send = {
@@ -446,6 +461,9 @@ async def cmd_owner_autolike(
             per_send=per_send,
             next_send_ts=int(next_send_ts) if next_send_ts else None,
             footer=footer,
+            nickname=info.nick if info.encontrado else None,
+            level=info.nivel if info.encontrado else None,
+            likes_before=info.likes if info.encontrado else None,
         ),
         reply_to_message_id=message.message_id,
         **(

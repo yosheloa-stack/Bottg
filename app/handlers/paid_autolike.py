@@ -20,7 +20,9 @@ from app.config import Config
 from app.database import Database
 from app.keyboards.inline import back_home
 from app.ob56 import AVISO_OB56, AVISO_OB56_CURTO, eh_entrega_like, likes_desligados
+from app.i18n import user_lang
 from app.services.autosystem_likes import AutoSystemLikesApi
+from app.services.kasane_etapas import InfoResult, regiao_bloqueada
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
 from app.services.likes import measured_delta
 from app.utils import clean_game_id
@@ -34,6 +36,146 @@ def _valid_uid(uid: str) -> bool:
     return uid.isdigit() and 8 <= len(uid) <= 11
 
 
+# Verificação de ID (info própria via kasane) aguardando confirmação:
+# order_id -> InfoResult. Restart perde o cache e a ativação reconsulta.
+_INFO_PENDENTE: dict[int, InfoResult] = {}
+
+# Regiões declaradas manualmente quando a verificação está fora do ar
+# (todas menos Rússia e Índia, ordem do Yosh 17/12).
+REGIOES_DECLARAVEIS = (
+    "BR", "SAC", "NA", "US", "ME", "ID", "TH", "VN", "PK", "BD",
+    "SG", "TW", "EU",
+)
+
+_TEXTOS = {
+    "pt": {
+        "conferindo": "Conferindo seu ID...",
+        "confirmar": "<b>Confirmar ativação</b>",
+        "nick": "Nick", "nivel": "Nível", "likes": "Likes atuais",
+        "regiao": "Região",
+        "confere": (
+            "Confira se é a sua conta. Os envios de Auto Like funcionam "
+            "para <b>todas as regiões, menos Rússia e Índia</b>."
+        ),
+        "ativar": "Ativar ({regiao})",
+        "cancelar": "Cancelar",
+        "bloqueada": (
+            "<b>Região não atendida.</b>\n\n"
+            "A conta <code>{uid}</code> é da região <b>{regiao}</b> "
+            "(Rússia/Índia) e os envios de Auto Like não funcionam para "
+            "ela. Nada foi ativado nem descontado: seu pedido continua "
+            "guardado. Envie o ID de uma conta de outra região ou fale "
+            "com o suporte."
+        ),
+        "nao_encontrado": (
+            "<b>ID não encontrado.</b>\n\n"
+            "Não achei a conta <code>{uid}</code> em nenhuma região. "
+            "Confira o ID e envie de novo — nada foi ativado nem "
+            "descontado, seu pedido continua guardado."
+        ),
+        "indisponivel": (
+            "<b>Não deu pra conferir o ID agora.</b>\n"
+            "ID: <code>{uid}</code>\n\n"
+            "A verificação está indisponível no momento. Toque em "
+            "<b>Tentar de novo</b> ou declare a região da sua conta "
+            "(todas menos Rússia e Índia) para ativar sem verificação."
+        ),
+        "tentar": "Tentar de novo",
+        "sem_verificacao": "Região declarada sem verificação de ID.",
+    },
+    "es": {
+        "conferindo": "Verificando tu ID...",
+        "confirmar": "<b>Confirmar activación</b>",
+        "nick": "Nick", "nivel": "Nivel", "likes": "Likes actuales",
+        "regiao": "Región",
+        "confere": (
+            "Confirma que es tu cuenta. Los envíos de Auto Like funcionan "
+            "para <b>todas las regiones, menos Rusia e India</b>."
+        ),
+        "ativar": "Activar ({regiao})",
+        "cancelar": "Cancelar",
+        "bloqueada": (
+            "<b>Región no atendida.</b>\n\n"
+            "La cuenta <code>{uid}</code> es de la región <b>{regiao}</b> "
+            "(Rusia/India) y los envíos de Auto Like no funcionan para "
+            "ella. Nada fue activado ni descontado: tu pedido sigue "
+            "guardado. Envía el ID de una cuenta de otra región o habla "
+            "con soporte."
+        ),
+        "nao_encontrado": (
+            "<b>ID no encontrado.</b>\n\n"
+            "No encontré la cuenta <code>{uid}</code> en ninguna región. "
+            "Revisa el ID y envíalo de nuevo — nada fue activado ni "
+            "descontado, tu pedido sigue guardado."
+        ),
+        "indisponivel": (
+            "<b>No se pudo verificar el ID ahora.</b>\n"
+            "ID: <code>{uid}</code>\n\n"
+            "La verificación está indisponible por el momento. Toca "
+            "<b>Intentar de nuevo</b> o declara la región de tu cuenta "
+            "(todas menos Rusia e India) para activar sin verificación."
+        ),
+        "tentar": "Intentar de nuevo",
+        "sem_verificacao": "Región declarada sin verificación de ID.",
+    },
+    "en": {
+        "conferindo": "Checking your ID...",
+        "confirmar": "<b>Confirm activation</b>",
+        "nick": "Nick", "nivel": "Level", "likes": "Current likes",
+        "regiao": "Region",
+        "confere": (
+            "Check this is your account. Auto Like sends work for "
+            "<b>every region except Russia and India</b>."
+        ),
+        "ativar": "Activate ({regiao})",
+        "cancelar": "Cancel",
+        "bloqueada": (
+            "<b>Region not supported.</b>\n\n"
+            "Account <code>{uid}</code> is from region <b>{regiao}</b> "
+            "(Russia/India) and Auto Like sends do not work for it. "
+            "Nothing was activated or deducted: your order is kept. "
+            "Send an ID from another region or contact support."
+        ),
+        "nao_encontrado": (
+            "<b>ID not found.</b>\n\n"
+            "I could not find account <code>{uid}</code> in any region. "
+            "Check the ID and send it again — nothing was activated or "
+            "deducted, your order is kept."
+        ),
+        "indisponivel": (
+            "<b>Could not check the ID right now.</b>\n"
+            "ID: <code>{uid}</code>\n\n"
+            "Verification is unavailable at the moment. Tap "
+            "<b>Try again</b> or declare your account region "
+            "(every region except Russia and India) to activate "
+            "without verification."
+        ),
+        "tentar": "Try again",
+        "sem_verificacao": "Region declared without ID verification.",
+    },
+}
+
+
+def _tx(lang: str, key: str, **kwargs) -> str:
+    texto = _TEXTOS.get(lang, _TEXTOS["pt"]).get(key) or _TEXTOS["pt"][key]
+    return texto.format(**kwargs) if kwargs else texto
+
+
+async def _verificar_id(kasane_etapas, uid: str) -> InfoResult:
+    """Info própria via kasane; sem cliente/erro = indisponível."""
+    info_fn = getattr(kasane_etapas, "info", None)
+    if not callable(info_fn):
+        return InfoResult(indisponivel=True)
+    try:
+        resultado = await info_fn(uid)
+    except Exception:  # noqa: BLE001 - verificação fora não trava a venda
+        logger.exception("Verificação de ID falhou uid=%s", uid)
+        return InfoResult(indisponivel=True)
+    return resultado if isinstance(resultado, InfoResult) else InfoResult(
+        indisponivel=True
+    )
+
+
 @router.message(F.text)
 async def receive_paid_autolike_uid(
     message: Message,
@@ -42,6 +184,7 @@ async def receive_paid_autolike_uid(
     kasane500_api,
     autosystem_likes_api: AutoSystemLikesApi,
     api_orders: ApiOrders,
+    kasane_etapas=None,
 ) -> None:
     if not message.from_user or message.chat.type != "private":
         return
@@ -124,20 +267,36 @@ async def receive_paid_autolike_uid(
         return
 
     await db.set_order_game_id(order["id"], uid)
+    lang = await user_lang(db, message.from_user)
 
     if product.delivery in {"autosystem_autolike", "ffhub_autolike", "autolike720", "autolike2220"}:
-        # Região travada em BR: o envio diário não recebe outra região,
-        # então a tela diz isso antes de ativar (sem prometer o que não sai).
+        # Verificação de ID pela info própria: nick/região/nível/likes na
+        # confirmação; todas as regiões menos Rússia e Índia.
+        conferindo = await message.reply(_tx(lang, "conferindo"))
+        info = await _verificar_id(kasane_etapas, uid)
+        texto, markup = _confirmacao_ativacao(
+            int(order["id"]), uid, info, lang
+        )
+        try:
+            await conferindo.edit_text(texto, reply_markup=markup)
+        except Exception:  # noqa: BLE001
+            await message.reply(texto, reply_markup=markup)
+        return
+
+    # Envio avulso de likes: mesma verificação antes de enviar.
+    info = await _verificar_id(kasane_etapas, uid)
+    if info.encontrado and (info.bloqueada or regiao_bloqueada(info.regiao)):
         await message.reply(
-            "<b>Confirmar ativação</b>\n"
-            f"ID: <code>{uid}</code>\n"
-            "Região: <b>BR</b> (Brasil)\n\n"
-            "Os envios de Auto Like funcionam somente para contas da "
-            "região <b>BR</b> no momento. Se a sua conta é BR, toque em "
-            "<b>Ativar (BR)</b> para concluir.",
-            reply_markup=_region_keyboard(int(order["id"])),
+            _tx(lang, "bloqueada", uid=uid, regiao=info.regiao or "RU/IN"),
+            reply_markup=back_home(),
         )
         return
+    if not info.encontrado and not info.indisponivel:
+        await message.reply(
+            _tx(lang, "nao_encontrado", uid=uid), reply_markup=back_home()
+        )
+        return
+    regiao_avulso = info.regiao if info.encontrado else None
 
     if product.delivery == "likesystem_2k":
         if not await db.transition_order_status(
@@ -171,7 +330,12 @@ async def receive_paid_autolike_uid(
     if product.delivery == "ffhub_like_once":
         await db.update_order_status(order["id"], "paid")
         sending = await message.reply("Enviando seus likes...")
-        result = await kasane500_api.send_paid_likes(uid)
+        try:
+            result = await kasane500_api.send_paid_likes(
+                uid, region=regiao_avulso
+            )
+        except TypeError:
+            result = await kasane500_api.send_paid_likes(uid)
 
         if not result.ok:
             try:
@@ -240,17 +404,26 @@ async def _activate_autolike(
     order: dict,
     uid: str,
     region: str,
+    info: InfoResult | None = None,
+    sem_verificacao: bool = False,
 ) -> None:
     """Cria (ou soma dias na) assinatura 220, 500, 720 ou 2220 após o ID.
 
     Mesmo usuário + mesmo ID + mesmo plano nunca duplica: os dias somam
-    na assinatura ativa existente. Região é BR (única entregue hoje).
+    na assinatura ativa existente. Região é a detectada na verificação
+    de ID (todas menos Rússia e Índia) ou a declarada sem verificação.
     """
     if likes_desligados():
         # Trava OB56: não cria/soma assinatura nem desconta dia.
         await message.answer(AVISO_OB56, reply_markup=back_home())
         return
-    region = "BR"
+    region = str(region or "BR").upper()
+    if regiao_bloqueada(region):
+        await message.answer(
+            _tx("pt", "bloqueada", uid=uid, regiao=region),
+            reply_markup=back_home(),
+        )
+        return
     user_id = int(order["user_id"])
     product = config.products.get(order["product_code"])
     if not product:
@@ -366,6 +539,12 @@ async def _activate_autolike(
         next_send_ts = _next_1301_epoch()
 
     footer = None
+    if sem_verificacao:
+        logger.info(
+            "Auto Like ativado sem verificação de ID | pedido=%s uid=%s regiao=%s",
+            order["id"], uid, region,
+        )
+        footer = _tx("pt", "sem_verificacao")
     if merged:
         footer = (
             f"Dias somados ao plano existente deste ID: <b>+{days} dias</b>.\n"
@@ -393,18 +572,116 @@ async def _activate_autolike(
     )
 
 
-def _region_keyboard(order_id: int) -> InlineKeyboardMarkup:
-    # Só BR: é a única região que o envio diário entrega hoje.
+def _confirmacao_ativacao(
+    order_id: int, uid: str, info: InfoResult, lang: str
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Tela pós-verificação: confirma, bloqueia RU/IN, ID inexistente ou
+    info fora do ar (tentar de novo / declarar região)."""
+    if info.encontrado and (info.bloqueada or regiao_bloqueada(info.regiao)):
+        _INFO_PENDENTE.pop(order_id, None)
+        return (
+            _tx(lang, "bloqueada", uid=uid, regiao=info.regiao or "RU/IN"),
+            back_home(),
+        )
+    if not info.encontrado and not info.indisponivel:
+        _INFO_PENDENTE.pop(order_id, None)
+        return _tx(lang, "nao_encontrado", uid=uid), back_home()
+    if info.indisponivel or not info.encontrado:
+        _INFO_PENDENTE.pop(order_id, None)
+        rows = [
+            [InlineKeyboardButton(
+                text=_tx(lang, "tentar"),
+                callback_data=f"alinfo:{order_id}",
+            )]
+        ]
+        for i in range(0, len(REGIOES_DECLARAVEIS), 4):
+            rows.append([
+                InlineKeyboardButton(
+                    text=regiao,
+                    callback_data=f"alreg:{order_id}:{regiao}:manual",
+                )
+                for regiao in REGIOES_DECLARAVEIS[i:i + 4]
+            ])
+        rows.append([InlineKeyboardButton(
+            text=_tx(lang, "cancelar"), callback_data="cancel"
+        )])
+        return (
+            _tx(lang, "indisponivel", uid=uid),
+            InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+    _INFO_PENDENTE[order_id] = info
+    regiao = str(info.regiao or "BR").upper()
+    linhas = [_tx(lang, "confirmar")]
+    if info.nick:
+        linhas.append(
+            f"{_tx(lang, 'nick')}: <b>{html.escape(str(info.nick))}</b>"
+        )
+    linhas.append(f"ID: <code>{uid}</code>")
+    if info.nivel is not None:
+        linhas.append(f"{_tx(lang, 'nivel')}: <b>{int(info.nivel)}</b>")
+    if info.likes is not None:
+        linhas.append(
+            f"{_tx(lang, 'likes')}: <b>{int(info.likes):,}</b>".replace(",", ".")
+        )
+    linhas.append(f"{_tx(lang, 'regiao')}: <b>{html.escape(regiao)}</b>")
+    linhas += ["", _tx(lang, "confere")]
+    markup = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text=_tx(lang, "ativar", regiao=regiao),
+            callback_data=f"alreg:{order_id}:{regiao}",
+        )],
+        [InlineKeyboardButton(
+            text=_tx(lang, "cancelar"), callback_data="cancel"
+        )],
+    ])
+    return "\n".join(linhas), markup
+
+
+def _region_keyboard(order_id: int, region: str = "BR") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="Ativar (BR)", callback_data=f"alreg:{order_id}:BR"
+                    text=f"Ativar ({region})",
+                    callback_data=f"alreg:{order_id}:{region}",
                 )
             ],
             [InlineKeyboardButton(text="Cancelar", callback_data="cancel")],
         ]
     )
+
+
+@router.callback_query(F.data.startswith("alinfo:"))
+async def retry_autolike_info(
+    callback: CallbackQuery,
+    db: Database,
+    kasane_etapas=None,
+) -> None:
+    """Tentar de novo a verificação de ID (info estava fora do ar)."""
+    try:
+        order_id = int((callback.data or "").split(":")[1])
+    except (IndexError, ValueError):
+        await callback.answer()
+        return
+    order = await db.get_order(order_id)
+    if (
+        not order
+        or int(order["user_id"]) != callback.from_user.id
+        or order.get("status") != "awaiting_id"
+        or not order.get("game_id")
+    ):
+        await callback.answer("Esse cadastro já foi concluído.")
+        return
+    await callback.answer()
+    lang = await user_lang(db, callback.from_user)
+    uid = str(order["game_id"])
+    info = await _verificar_id(kasane_etapas, uid)
+    texto, markup = _confirmacao_ativacao(order_id, uid, info, lang)
+    if callback.message:
+        try:
+            await callback.message.edit_text(texto, reply_markup=markup)
+        except Exception:  # noqa: BLE001
+            await callback.message.answer(texto, reply_markup=markup)
 
 
 @router.callback_query(F.data.startswith("alreg:"))
@@ -413,6 +690,7 @@ async def choose_autolike_region(
     db: Database,
     config: Config,
     autosystem_likes_api: AutoSystemLikesApi,
+    kasane_etapas=None,
 ) -> None:
     if likes_desligados():
         # Trava OB56: botão Ativar não cria assinatura nem desconta dia.
@@ -420,42 +698,54 @@ async def choose_autolike_region(
         if callback.message:
             await callback.message.answer(AVISO_OB56, reply_markup=back_home())
         return
+    partes = (callback.data or "").split(":")
     try:
-        _, raw_order, region = (callback.data or "").split(":", 2)
-        order_id = int(raw_order)
-    except ValueError:
+        order_id = int(partes[1])
+        region = partes[2].upper()
+    except (IndexError, ValueError):
         await callback.answer()
         return
-    region = region.upper()
+    manual = len(partes) > 3 and partes[3] == "manual"
     order = await db.get_order(order_id)
-    if region != "BR":
-        # Botão antigo de outra região: não ativa prometendo o que não sai.
+    lang = await user_lang(db, callback.from_user)
+    if regiao_bloqueada(region) or region not in REGIONS and region not in REGIOES_DECLARAVEIS:
         await callback.answer(
-            "Os envios funcionam somente para a região BR no momento.",
+            _tx(lang, "bloqueada", uid=(order or {}).get("game_id") or "",
+                regiao=region)[:190],
             show_alert=True,
         )
-        if callback.message and order and order.get("game_id"):
-            try:
-                await callback.message.edit_text(
-                    "<b>Confirmar ativação</b>\n"
-                    f"ID: <code>{order['game_id']}</code>\n"
-                    "Região: <b>BR</b> (Brasil)\n\n"
-                    "Os envios de Auto Like funcionam somente para contas "
-                    "da região <b>BR</b> no momento.",
-                    reply_markup=_region_keyboard(order_id),
-                )
-            except Exception:  # noqa: BLE001
-                pass
         return
     if (
-        region not in REGIONS
-        or not order
+        not order
         or int(order["user_id"]) != callback.from_user.id
         or order.get("status") != "awaiting_id"
         or not order.get("game_id")
     ):
         await callback.answer("Esse cadastro já foi concluído.")
         return
+
+    uid = str(order["game_id"])
+    info = None if manual else _INFO_PENDENTE.pop(order_id, None)
+    if not manual and info is None:
+        # Restart perdeu o cache: reconsulta antes de ativar no escuro.
+        info = await _verificar_id(kasane_etapas, uid)
+        if info.encontrado and (
+            info.bloqueada or regiao_bloqueada(info.regiao)
+        ):
+            texto, markup = _confirmacao_ativacao(order_id, uid, info, lang)
+            await callback.answer()
+            if callback.message:
+                await callback.message.edit_text(texto, reply_markup=markup)
+            return
+        if not info.encontrado:
+            # Info caiu entre a confirmação e o toque: volta pra tela de
+            # tentar de novo / declarar região, sem ativar no escuro.
+            texto, markup = _confirmacao_ativacao(order_id, uid, info, lang)
+            await callback.answer()
+            if callback.message:
+                await callback.message.edit_text(texto, reply_markup=markup)
+            return
+        region = str(info.regiao or region).upper()
 
     await callback.answer(f"Região {region} selecionada")
     if not callback.message:
@@ -470,8 +760,10 @@ async def choose_autolike_region(
         config,
         autosystem_likes_api,
         order,
-        str(order["game_id"]),
+        uid,
         region,
+        info=info,
+        sem_verificacao=manual,
     )
 
 

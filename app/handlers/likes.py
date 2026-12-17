@@ -96,8 +96,14 @@ async def _do_send_like(
     db: Database,
     *,
     use_cooldown: bool = True,
+    kasane_etapas=None,
 ) -> None:
-    """Envia /like 220 via kasane freefirelikes220 (Auto Like System)."""
+    """Envia /like 220 via kasane freefirelikes220 (Auto Like System).
+
+    Antes de enviar, verifica o ID na info própria: Rússia/Índia não
+    recebe e ID inexistente não gasta o envio. Info fora do ar segue
+    sem verificação (região BR, comportamento antigo).
+    """
     status_msg = await message.reply("Enviando likes...", reply_markup=await _add_group_markup(message.bot))
     started_at = time.perf_counter()
 
@@ -111,11 +117,45 @@ async def _do_send_like(
         )
         return
 
+    # Verificação de ID (info própria via kasane).
+    regiao_like = "BR"
+    info_fn = getattr(kasane_etapas, "info", None)
+    if callable(info_fn):
+        try:
+            info = await info_fn(game_id)
+        except Exception:  # noqa: BLE001 - info fora não trava o /like
+            info = None
+        if info is not None and getattr(info, "encontrado", False):
+            from app.services.kasane_etapas import regiao_bloqueada
+
+            if getattr(info, "bloqueada", False) or regiao_bloqueada(
+                getattr(info, "regiao", None)
+            ):
+                if use_cooldown:
+                    await db.release_like_slot(message.from_user.id)
+                await status_msg.edit_text(
+                    "<b>Região não atendida.</b>\n"
+                    f"ID: <code>{html.escape(str(game_id))}</code>\n\n"
+                    "Os envios de likes funcionam para todas as regiões, "
+                    "menos <b>Rússia e Índia</b>.",
+                    reply_markup=await _add_group_markup(message.bot),
+                )
+                return
+            regiao_like = str(info.regiao or "BR").upper()
+        elif info is not None and not getattr(info, "indisponivel", False):
+            if use_cooldown:
+                await db.release_like_slot(message.from_user.id)
+            await status_msg.edit_text(
+                texts.LIKE_NOT_FOUND,
+                reply_markup=await _add_group_markup(message.bot),
+            )
+            return
+
     import inspect as _inspect
 
     _send_kwargs = {"quantity": LIKE_QUANTITY}
     if "region" in _inspect.signature(autosystem_likes_api.send_like).parameters:
-        _send_kwargs["region"] = "BR"
+        _send_kwargs["region"] = regiao_like
     result = await autosystem_likes_api.send_like(game_id, **_send_kwargs)
     data = result.data if isinstance(result.data, dict) else {}
     error = (result.error or "").strip()
@@ -317,6 +357,7 @@ async def cmd_like(
     db: Database,
     config: Config,
     bot: Bot,
+    kasane_etapas=None,
 ) -> None:
     if not message.from_user:
         return
@@ -426,6 +467,7 @@ async def cmd_like(
                     autosystem_likes_api,
                     db,
                     use_cooldown=False,
+                    kasane_etapas=kasane_etapas,
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("Falha no /like VIP uid=%s", gid)
@@ -445,6 +487,7 @@ async def cmd_like(
             autosystem_likes_api,
             db,
             use_cooldown=use_cooldown,
+            kasane_etapas=kasane_etapas,
         )
     except Exception:
         if use_cooldown:

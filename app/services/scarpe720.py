@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 
-from app.services.kasane_etapas import EtapaResult, KasaneEtapasApi
+from app.services.kasane_etapas import EtapaResult, KasaneEtapasApi, _chama_com_regiao
 from app.services.likesystem import LikeSystemResult, LikeSystemScarpe
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,8 @@ class Scarpe720Api:
         self._local.set_senha(value)
 
     async def scarpe(
-        self, game_id: str, quantidade: int, chave_idempotencia: str
+        self, game_id: str, quantidade: int, chave_idempotencia: str,
+        region: str | None = None,
     ) -> EtapaResult:
         """Mesma assinatura que o Orquestrador720 já usa."""
         if int(quantidade) != 500:
@@ -65,18 +66,22 @@ class Scarpe720Api:
             )
         if not self._local.configured:
             # Zero-config: usuário/senha ficam na kasane.
-            return await self._kasane.scarpe(
-                game_id, quantidade, chave_idempotencia
+            return await _chama_com_regiao(
+                self._kasane.scarpe, game_id, quantidade,
+                chave_idempotencia, region=region,
             )
-        return await self._scarpe_local(game_id)
+        return await self._scarpe_local(game_id, region)
 
-    async def _scarpe_local(self, game_id: str) -> EtapaResult:
+    async def _scarpe_local(self, game_id: str, region: str | None = None) -> EtapaResult:
         alvo = re.sub(r"\D", "", str(game_id or ""))
         if not re.fullmatch(r"\d{5,20}", alvo):
             return EtapaResult(ok=False, status=400, erro="ID inválido")
-        antes, nick = await self._perfil(alvo)
-        resultado = await self._local.send_likes(alvo, amount=500)
-        depois, nick_depois = await self._perfil(alvo)
+        antes, nick = await self._perfil(alvo, region)
+        resultado = await _chama_com_regiao(
+            self._local.send_likes, alvo, amount=500,
+            region=str(region or "BR").upper(),
+        )
+        depois, nick_depois = await self._perfil(alvo, region)
         nick = nick_depois or nick or _nick(resultado)
         entrou = _entrou(resultado, antes, depois)
         if depois is None and antes is not None and entrou is not None:
@@ -123,9 +128,14 @@ class Scarpe720Api:
             erro=resultado.error or "Scarpe recusou o envio de 500.",
         )
 
-    async def _perfil(self, alvo: str) -> tuple[int | None, str | None]:
+    async def _perfil(
+        self, alvo: str, region: str | None = None
+    ) -> tuple[int | None, str | None]:
         try:
-            r = await self._local.player_info(alvo)
+            r = await _chama_com_regiao(
+                self._local.player_info, alvo,
+                region=str(region or "BR").upper(),
+            )
         except Exception:  # noqa: BLE001 - medição não derruba a etapa
             return None, None
         if not r.ok:
