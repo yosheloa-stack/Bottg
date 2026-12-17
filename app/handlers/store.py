@@ -652,8 +652,6 @@ async def shop_reseller(
             p500 = products.get("autolike500")
             p720 = products.get("autolike720")
             p2220 = products.get("autolike2220")
-            ppasse = products.get("passe")
-            prent = products.get("bot_rental")
 
             async def reseller_price(rp):
                 if not rp:
@@ -664,23 +662,21 @@ async def shop_reseller(
             p500_price = await reseller_price(p500)
             p720_price = await reseller_price(p720)
             p2220_price = await reseller_price(p2220)
-            passe_price = await reseller_price(ppasse)
-            rent_price = await reseller_price(prent)
 
             await edit_screen(
                 query,
                 "<b>ÁREA DO REVENDEDOR</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
                 "Revenda ativa\n"
-                f"Desconto automático: <b>{discount}%</b>\n\n"
-                "<b>Sua tabela atual:</b>\n"
+                f"Desconto automático: <b>{discount}% só nos likes</b>\n\n"
+                "<b>Sua tabela de likes:</b>\n"
                 f"Auto Like 220: <b>R$ {format_price(p220_price)}/dia</b>\n"
                 f"Auto Like 500: <b>R$ {format_price(p500_price)}/dia</b>\n"
                 f"Auto Like 720: <b>R$ {format_price(p720_price)}/dia</b>\n"
-                f"Auto Like 2220: <b>R$ {format_price(p2220_price)}/dia</b>\n"
-                f"Passe de Elite: <b>R$ {format_price(passe_price)}</b>\n"
-                f"Aluguel do bot: <b>R$ {format_price(rent_price)}</b>\n\n"
-                "Os valores já entram com desconto automaticamente no checkout.",
+                f"Auto Like 2220: <b>R$ {format_price(p2220_price)}/dia</b>\n\n"
+                "Passe, diamantes, presentes, VIP e aluguel do bot são "
+                "preço normal, sem desconto de revendedor.\n"
+                "Os likes já entram com desconto automaticamente no checkout.",
                 reseller_area_menu(),
             )
             return
@@ -702,7 +698,7 @@ async def shop_reseller(
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Depois da confirmação, sua conta recebe automaticamente a "
             "<b>tabela de revendedor</b>.\n\n"
-            f"Desconto atual: <b>{discount}%</b> nos produtos elegíveis\n"
+            f"Desconto atual: <b>{discount}% só nos likes</b> (Auto Like 220, 500, 720 e 2220)\n"
             f"Acesso: <b>R$ {format_price(rp.price)}</b>\n\n"
             "O acesso fica vinculado ao seu Telegram.",
             checkout_menu("reseller_access", allow_balance=True),

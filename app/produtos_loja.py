@@ -19,7 +19,6 @@ import math
 import re
 from decimal import Decimal
 
-from app.catalog import reseller_discount_percent
 from app.database import Database
 from app.services.kasane_products import (
     KasaneNetworkError,
@@ -143,7 +142,7 @@ async def set_dima_price(db: Database, quantidade: int, value) -> None:
 async def price_cents_for(
     db: Database, product: KasaneProduct, user_id: int
 ) -> int | None:
-    """Preço de venda p/ o usuário (ajuste do dono > padrão; revenda com piso no custo)."""
+    """Preço de venda p/ o usuário (ajuste do dono > padrão). Loja não é likes: revendedor paga preço normal, sem desconto (2026-12-17)."""
     if not product.vendavel or await product_disabled(db, product):
         return None
     override = await db.get_owner_setting(f"{PRICE_PREFIX}{product.chave}")
@@ -159,15 +158,6 @@ async def price_cents_for(
         cents = default_price_cents(product)
     if not cents or cents <= 0:
         return None
-    if await db.is_reseller(int(user_id)):
-        discount = await reseller_discount_percent(db)
-        if discount > 0:
-            discounted = int(
-                (Decimal(cents) * (Decimal(100) - discount) / Decimal(100))
-                .quantize(Decimal("1"))
-            )
-            # Nunca vende abaixo do custo.
-            cents = max(discounted, int(product.custo_centavos or 0))
     return cents
 
 

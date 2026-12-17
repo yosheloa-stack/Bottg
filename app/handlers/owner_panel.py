@@ -220,7 +220,7 @@ async def cb_precos(query: CallbackQuery, config: Config, db: Database) -> None:
     rows.append([_btn("Diamantes (pacotes)", "own:precos:dima")])
     rows.append([_btn("Loja de produtos (itens)", "own:precos:loja")])
     discount = await db.get_owner_setting("RESELLER_DISCOUNT_PERCENT") or "20"
-    rows.append([_btn(f"Desconto revenda — {discount}%", "own:ask:desconto")])
+    rows.append([_btn(f"Desconto revenda (só likes) — {discount}%", "own:ask:desconto")])
     markup = await db.get_owner_setting("GIFT_MARKUP_PERCENT") or "30"
     rows.append([_btn(f"Margem presentes — {markup}%", "own:ask:margem")])
     rows.append(_back())
@@ -927,7 +927,7 @@ async def cb_cmds(query: CallbackQuery, config: Config) -> None:
 # Etapa "envie o valor" (guiado)
 # ---------------------------------------------------------------------------
 ASK_TEXTS: dict[str, tuple[str, str]] = {
-    "desconto": ("Desconto de revenda", "Percentual de desconto automático do revendedor (0 a 80).\nEnvie o novo percentual. Exemplo: <code>20</code>"),
+    "desconto": ("Desconto de revenda — só likes", "Percentual de desconto do revendedor SOMENTE nos likes 220/500/720/2220 (0 a 80). Passe, diamantes, presentes, VIP e aluguel são preço normal.\nEnvie o novo percentual. Exemplo: <code>20</code>"),
     "margem": ("Margem dos presentes", "Margem sobre o custo dos presentes (0 a 500).\nEnvie o novo percentual. Exemplo: <code>30</code>"),
     "vip_add": ("Ativar VIP", "Envie o <b>ID do Telegram</b> e os <b>dias</b>.\nExemplo: <code>123456789 30</code> (0 dias = permanente)"),
     "vip_remove": ("Remover VIP", "Envie o <b>ID do Telegram</b> que perde o VIP."),
@@ -1193,7 +1193,7 @@ async def receive_value(
         setting = "RESELLER_DISCOUNT_PERCENT" if action == "desconto" else "GIFT_MARKUP_PERCENT"
         old = await db.get_owner_setting(setting) or ("20" if action == "desconto" else "30")
         await db.set_owner_setting(setting, str(value.quantize(Decimal("0.01"))))
-        label = "Desconto de revenda" if action == "desconto" else "Margem dos presentes"
+        label = "Desconto de revenda (só likes)" if action == "desconto" else "Margem dos presentes"
         return await done(
             f"<b>{label} salvo</b>\nAntigo: <b>{old}%</b>\nNovo: <b>{value}%</b>",
             "own:precos",

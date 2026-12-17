@@ -474,7 +474,7 @@ async def cmd_products_status(
         "",
     ]
     discount = await db.get_owner_setting("RESELLER_DISCOUNT_PERCENT") or "20"
-    lines.append(f"Desconto revenda: <b>{discount}%</b>")
+    lines.append(f"Desconto revenda: <b>{discount}% só nos likes 220/500/720/2220</b>")
     gift_markup = await db.get_owner_setting("GIFT_MARKUP_PERCENT") or "30"
     lines.append(
         f"Presentes: margem <b>{gift_markup}%</b> sobre o custo "
@@ -529,7 +529,7 @@ async def cmd_reseller_discount(
     if len(parts) < 2:
         await message.reply(
             "Use: <code>/descontorevenda 20</code>\n"
-            "Aceito de 0 a 80%."
+            "Aceito de 0 a 80%. Vale só nos likes 220/500/720/2220."
         )
         return
     try:
@@ -545,7 +545,7 @@ async def cmd_reseller_discount(
     await db.set_owner_setting("RESELLER_DISCOUNT_PERCENT", str(value))
     await message.reply(
         "<b>DESCONTO DE REVENDA ATUALIZADO</b>\n"
-        f"Novo desconto automático: <b>{value}%</b>"
+        f"Novo desconto automático: <b>{value}% só nos likes 220/500/720/2220</b>"
     )
 
 

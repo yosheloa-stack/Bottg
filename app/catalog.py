@@ -237,6 +237,19 @@ async def resolve_product(
     return products.get(code)
 
 
+# ÚNICA fonte da verdade do desconto de revendedor (Yosh 2026-12-17):
+# desconto SÓ nos likes 220/500/720/2220. Passe, diamantes, presentes,
+# VIP, alugar bot, acesso revenda, recarga e Loja kasane pagam o preço
+# normal. Nenhum outro caminho pode calcular desconto de revendedor.
+LIKES_COM_DESCONTO_REVENDEDOR = frozenset(
+    {"autolike220", "autolike500", "autolike720", "autolike2220"}
+)
+
+
+def produto_tem_desconto_revendedor(code: str) -> bool:
+    return code in LIKES_COM_DESCONTO_REVENDEDOR
+
+
 async def reseller_discount_percent(db: Database) -> Decimal:
     raw = await db.get_owner_setting("RESELLER_DISCOUNT_PERCENT")
     try:
@@ -253,14 +266,14 @@ async def price_for_user(
 ) -> tuple[Decimal, bool, Decimal]:
     """Preço unitário/fixo efetivo para o usuário.
 
-    Revendedores recebem o desconto global nos produtos vendáveis, exceto
-    recarga de saldo e a própria compra de acesso à revenda.
+    Revendedores recebem o desconto SOMENTE nos likes 220/500/720/2220
+    (LIKES_COM_DESCONTO_REVENDEDOR). Todo o resto é preço normal.
     """
     is_reseller = await db.is_reseller(int(user_id))
     discount = Decimal("0")
     price = product.price
 
-    if is_reseller and product.code not in {"balance_topup", "reseller_access"}:
+    if is_reseller and produto_tem_desconto_revendedor(product.code):
         discount = await reseller_discount_percent(db)
         multiplier = (Decimal("100") - discount) / Decimal("100")
         price = (price * multiplier).quantize(Decimal("0.01"))
@@ -306,13 +319,8 @@ async def gift_price_for_user(
     cost: Decimal,
     user_id: int,
 ) -> tuple[Decimal, bool, Decimal]:
+    # Presente não é likes: revendedor paga o preço normal, sem desconto
+    # (regra 2026-12-17). Assinatura mantida pros chamadores.
     price = await gift_base_price(db, gift_id, cost)
     is_reseller = await db.is_reseller(int(user_id))
-    discount = Decimal("0")
-    if is_reseller and price > 0:
-        discount = await reseller_discount_percent(db)
-        multiplier = (Decimal("100") - discount) / Decimal("100")
-        discounted = (price * multiplier).quantize(Decimal("0.01"))
-        # Nunca vende abaixo do custo.
-        price = max(discounted, cost.quantize(Decimal("0.01"), rounding=ROUND_UP))
-    return price, is_reseller, discount
+    return price, is_reseller, Decimal("0")
