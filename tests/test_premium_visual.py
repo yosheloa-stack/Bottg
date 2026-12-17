@@ -85,6 +85,7 @@ def test_sonda_dono_reconhecido_e_nao():
             self.apagou = False
 
         async def send_message(self, chat_id, text, entities=None, **kw):
+            assert kw.get("parse_mode") is None  # senao Telegram ignora entidade
             return SimpleNamespace(message_id=1, entities=self.entidades)
 
         async def delete_message(self, chat_id, message_id):

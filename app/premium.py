@@ -302,11 +302,17 @@ async def sondar_dono(bot, admin_ids=()) -> bool:
         try:
             from aiogram.types import MessageEntity
 
+            # parse_mode=None EXPLICITO: o bot tem parse_mode=HTML padrao
+            # e entities e "instead of parse_mode" (Bot API) — com os dois,
+            # o Telegram ignora a entidade e a sonda dava falso negativo
+            # (dono Premium, log "nao", Yosh 17/12 20:19).
             msg = await bot.send_message(
                 int(admin_id),
                 f"{emoji} sonda premium",
+                parse_mode=None,
                 entities=[MessageEntity(
-                    type="custom_emoji", offset=0, length=2,
+                    type="custom_emoji", offset=0,
+                    length=len(emoji.encode("utf-16-le")) // 2,
                     custom_emoji_id=cid,
                 )],
                 disable_notification=True,
@@ -314,21 +320,23 @@ async def sondar_dono(bot, admin_ids=()) -> bool:
         except Exception as exc:  # noqa: BLE001 - tenta próximo dono
             log.warning("[premium] sonda dono %s falhou: %s", admin_id, exc)
             continue
-        reconhecido = any(
-            getattr(e, "type", None) == "custom_emoji"
-            for e in (getattr(msg, "entities", None) or [])
-        )
-        definir_dono_reconhecido(reconhecido)
-        log.info("[premium] dono reconhecido %s", "sim" if reconhecido else "nao")
+        tipos = [str(getattr(e, "type", "")) for e in (getattr(msg, "entities", None) or [])]
+        reconhecido = any(t.endswith("custom_emoji") for t in tipos)
+        log.info("[premium] sonda chat=%s entidades=%s", admin_id, tipos or "nenhuma")
         try:
             await bot.delete_message(int(admin_id), msg.message_id)
         except Exception:  # noqa: BLE001
             pass
-        return reconhecido
+        if reconhecido:
+            definir_dono_reconhecido(True)
+            log.info("[premium] dono reconhecido sim")
+            return True
+        # nao conclui no 1o chat: tenta os outros donos antes do "nao"
+        continue
     # Sem dono alcançável: garante emoji visível (comum) em vez de
     # ícone animado que pode sumir em silêncio.
     definir_dono_reconhecido(False)
-    log.warning("[premium] dono reconhecido nao (sonda sem dono alcancavel); emoji comum visivel")
+    log.warning("[premium] dono reconhecido nao (sonda em todos os chats); emoji comum visivel")
     return False
 
 
