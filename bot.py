@@ -705,6 +705,11 @@ async def main() -> None:
     # Infraestrutura
     db = Database(config.db_path)
     await db.connect()
+    logger.info(
+        "Auto Like: %s assinatura(s) vencida(s) encerrada(s) no boot "
+        "(dias acabados nao enviam mais).",
+        getattr(db, "expired_swept", 0),
+    )
     await db.init_product_settings(config.products)
 
     # Migração suave: se o novo Auto Like 500 ainda não tiver preço/dia,

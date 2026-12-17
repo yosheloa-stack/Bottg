@@ -877,6 +877,11 @@ def format_send_detail(sub, history, lang: str = "pt", page: int = 0):
         f"<b>{_fmt_ts(_field(sub, 'next_send_at', 'next_send'))}</b>"
     )
     lines.append(f"{t(lang, 'lbl_status')}: <b>{_status_label(sub, lang)}</b>")
+    refund_cents = _as_int(_field(sub, "refund_cents"))
+    if refund_cents:
+        lines.append(
+            f"{t(lang, 'lbl_refund')}: <b>R$ {format_price(refund_cents / 100)}</b>"
+        )
     lines.append("")
 
     history = list(history or [])
@@ -944,6 +949,15 @@ def format_send_detail(sub, history, lang: str = "pt", page: int = 0):
             )
         if nav:
             rows.append(nav)
+    if str(_field(sub, "status", default="active")).lower() == "active" and left > 0:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=t(lang, "btn_remove_id"),
+                    callback_data=f"menu:rmask:{sub_id}",
+                )
+            ]
+        )
     rows.append(
         [
             InlineKeyboardButton(
@@ -953,6 +967,22 @@ def format_send_detail(sub, history, lang: str = "pt", page: int = 0):
         ]
     )
     return "\n".join(lines).rstrip(), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def removal_text(lang: str, quote, key: str) -> str:
+    """Comprovante/aviso de remoção com estorno (cliente, pt/es/en)."""
+    nick = str(_field(quote, "nickname", "nick", default="") or "").strip()
+    return t(
+        lang,
+        key,
+        plan=autolike_plan_label(quote),
+        nick_line=(f"\n{t(lang, 'lbl_nick')}: <b>{html.escape(nick)}</b>" if nick else ""),
+        game_id=html.escape(str(_field(quote, "game_id", default="") or "")),
+        days_left=int(_field(quote, "days_left", default=0) or 0),
+        refund_days=int(_field(quote, "refund_days", default=0) or 0),
+        refund=format_price(int(_field(quote, "refund_cents", default=0) or 0) / 100),
+        balance=format_price(int(_field(quote, "balance_cents", default=0) or 0) / 100),
+    )
 
 
 async def _fetch_my_subs(db: Database, user_id: int) -> list:
@@ -1138,6 +1168,109 @@ async def cb_send_detail(query: CallbackQuery, db: Database) -> None:
     history = await _fetch_history(db, sub, limit=200)
     text, markup = format_send_detail(sub, history, lang, page)
     await edit_screen(query, text, markup)
+
+
+@router.callback_query(F.data.regexp(r"^menu:rmask:(\d+)$"))
+async def cb_remove_ask(query: CallbackQuery, db: Database) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    sub_id = int((query.data or "").rsplit(":", 1)[1])
+    lang = await user_lang(db, query.from_user)
+    subs = await _fetch_my_subs(db, query.from_user.id)
+    sub = next((x for x in subs if _as_int(_field(x, "id")) == sub_id), None)
+    if sub is None or str(_field(sub, "status", default="")).lower() != "active":
+        text, markup = format_my_sends(subs, lang, 0)
+        await edit_screen(query, text, markup)
+        return
+    quote = await db.autolike_refund_quote(sub_id)
+    if not quote:
+        text, markup = format_my_sends(subs, lang, 0)
+        await edit_screen(query, text, markup)
+        return
+    if not quote.get("nickname") and sub.get("nickname"):
+        quote["nickname"] = sub["nickname"]
+    text = t(lang, "remove_title") + "\n" + removal_text(lang, quote, "remove_body")
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t(lang, "btn_remove_yes"),
+                    callback_data=f"menu:rmdo:{sub_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=t(lang, "btn_cancel"),
+                    callback_data=f"menu:send:{sub_id}:0",
+                )
+            ],
+        ]
+    )
+    await edit_screen(query, text, markup)
+
+
+@router.callback_query(F.data.regexp(r"^menu:rmdo:(\d+)$"))
+async def cb_remove_do(
+    query: CallbackQuery, db: Database, config: Config, bot: Bot
+) -> None:
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    sub_id = int((query.data or "").rsplit(":", 1)[1])
+    lang = await user_lang(db, query.from_user)
+    subs = await _fetch_my_subs(db, query.from_user.id)
+    sub = next((x for x in subs if _as_int(_field(x, "id")) == sub_id), None)
+    if sub is None:
+        text, markup = format_my_sends(subs, lang, 0)
+        await edit_screen(query, text, markup)
+        return
+    result = await db.remove_autolike_subscription(
+        sub_id, removed_by="client", actor_user_id=query.from_user.id
+    )
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t(lang, "btn_my_sends"), callback_data="menu:my_sends"
+                ),
+                InlineKeyboardButton(
+                    text=t(lang, "btn_home"), callback_data="nav:v2:home"
+                ),
+            ]
+        ]
+    )
+    if not result or result.get("already_removed"):
+        await edit_screen(query, t(lang, "already_removed"), markup)
+        return
+    if not result.get("nickname") and sub.get("nickname"):
+        result["nickname"] = sub["nickname"]
+    await edit_screen(query, removal_text(lang, result, "removed_receipt"), markup)
+    # Aviso ao dono: quem removeu, plano, ID, dias e estorno.
+    owner_text = (
+        "<b>Cliente removeu ID do Auto Like</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"Cliente: <code>{query.from_user.id}</code>"
+        + (f" (@{html.escape(query.from_user.username)})" if query.from_user.username else "")
+        + f"\nPlano: <b>{autolike_plan_label(result)}</b>"
+        + (f"\nNick: <b>{html.escape(str(result['nickname']))}</b>" if result.get("nickname") else "")
+        + f"\nID: <code>{result.get('game_id')}</code>"
+        + f"\nDias restantes: <b>{int(result.get('days_left') or 0)}</b>"
+        + f"\nEstorno pro saldo dele: <b>R$ {format_price(int(result.get('refund_cents') or 0) / 100)}</b>"
+    )
+    for admin_id in config.admin_ids:
+        if int(admin_id) == int(query.from_user.id):
+            continue
+        try:
+            await bot.send_message(int(admin_id), owner_text)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @router.message(Command("meusenvios"), F.chat.type == "private")

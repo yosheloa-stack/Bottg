@@ -269,6 +269,24 @@ CREATE TABLE IF NOT EXISTS autolike_merged_orders (
     created_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id, created_at);
+
+-- Remoção de ID do Auto Like (cliente ou dono) com estorno dos dias
+-- restantes pagos pro saldo. Histórico preservado; uma linha por remoção.
+CREATE TABLE IF NOT EXISTS autolike_removals (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    subscription_id INTEGER NOT NULL,
+    user_id         INTEGER NOT NULL,
+    game_id         TEXT NOT NULL,
+    provider        TEXT NOT NULL DEFAULT '',
+    removed_by      TEXT NOT NULL DEFAULT 'client',  -- client | owner
+    actor_user_id   INTEGER,
+    days_left       INTEGER NOT NULL DEFAULT 0,
+    refund_days     INTEGER NOT NULL DEFAULT 0,
+    refund_cents    INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_autolike_removals_sub
+ON autolike_removals(subscription_id, created_at);
 """
 
 
@@ -498,6 +516,15 @@ class Database:
         except Exception:  # noqa: BLE001 - 720 não pode travar o boot
             self.tentativas_720_analise = []
 
+        # Corte dos vencidos: assinatura ativa que já fez todos os dias
+        # encerra no boot e nunca mais entra em rodada (todas modalidades).
+        cur = await self._db.execute(
+            "UPDATE ffhub_autolike_subscriptions "
+            "SET status = 'completed', next_send_at = 0, updated_at = ? "
+            "WHERE status = 'active' AND sends_done >= days_total",
+            (int(time.time()),),
+        )
+        self.expired_swept = int(cur.rowcount or 0)
         await self._db.commit()
 
     async def _backfill_rental_payments(self) -> None:
@@ -1397,10 +1424,19 @@ class Database:
         if not where:
             return []
         params.append(int(limit))
+        where = [w.replace("user_id", "s.user_id").replace("game_id", "s.game_id")
+                 .replace("order_id", "s.order_id") for w in where]
         async with self.db.execute(
-            "SELECT * FROM ffhub_autolike_subscriptions WHERE "
+            "SELECT s.*, "
+            "(SELECT r.refund_cents FROM autolike_removals r "
+            " WHERE r.subscription_id = s.id ORDER BY r.id DESC LIMIT 1) "
+            "AS refund_cents, "
+            "(SELECT r.removed_by FROM autolike_removals r "
+            " WHERE r.subscription_id = s.id ORDER BY r.id DESC LIMIT 1) "
+            "AS removed_by "
+            "FROM ffhub_autolike_subscriptions s WHERE "
             + " AND ".join(where)
-            + " ORDER BY id DESC LIMIT ?",
+            + " ORDER BY s.id DESC LIMIT ?",
             tuple(params),
         ) as cur:
             rows = await cur.fetchall()
@@ -2129,11 +2165,24 @@ class Database:
     ) -> dict[str, Any] | None:
         """Soma dias numa assinatura existente (ativação manual do dono)."""
         now = int(time.time())
+        sub = await self.get_autolike_subscription(int(subscription_id))
+        if not sub:
+            return None
+        next_send_at = int(sub.get("next_send_at") or 0)
+        if sub.get("status") != "active" or next_send_at <= 0:
+            if str(sub.get("provider") or "") in ("reserva2220", "kasane720"):
+                due_today = autolike2220_due_epoch(now)
+                next_send_at = (
+                    due_today if now < due_today
+                    else next_autolike2220_send_epoch(now)
+                )
+            else:
+                next_send_at = next_autolike_send_epoch(now)
         cur = await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
-            "SET days_total = days_total + ?, status = 'active', updated_at = ? "
-            "WHERE id = ?",
-            (max(1, int(days)), now, int(subscription_id)),
+            "SET days_total = days_total + ?, status = 'active', "
+            "next_send_at = ?, updated_at = ? WHERE id = ?",
+            (max(1, int(days)), next_send_at, now, int(subscription_id)),
         )
         await self.db.commit()
         if not cur.rowcount:
@@ -2146,7 +2195,7 @@ class Database:
         now = int(time.time())
         async with self.db.execute(
             "SELECT * FROM ffhub_autolike_subscriptions "
-            "WHERE status = 'active' AND provider = 'reserva2220' "
+            "WHERE status = 'active' AND sends_done < days_total AND provider = 'reserva2220' "
             "AND next_send_at <= ? ORDER BY next_send_at ASC, id ASC LIMIT ?",
             (now, int(limit)),
         ) as cur:
@@ -2169,7 +2218,7 @@ class Database:
             row = await cur.fetchone()
         if not row:
             return None
-        sends_done = int(row["sends_done"]) + (1 if dia_descontado else 0)
+        sends_done = min(int(row["days_total"]), int(row["sends_done"]) + (1 if dia_descontado else 0))
         days_total = int(row["days_total"])
         if row["status"] == "cancelled":
             status = "cancelled"
@@ -2260,7 +2309,7 @@ class Database:
         now = int(time.time())
         async with self.db.execute(
             "SELECT * FROM ffhub_autolike_subscriptions "
-            "WHERE status = 'active' AND provider = 'kasane720' "
+            "WHERE status = 'active' AND sends_done < days_total AND provider = 'kasane720' "
             "AND next_send_at <= ? ORDER BY next_send_at ASC, id ASC LIMIT ?",
             (now, int(limit)),
         ) as cur:
@@ -2372,7 +2421,7 @@ class Database:
     async def active_ffhub_autolikes(self, limit: int = 100) -> list[dict[str, Any]]:
         async with self.db.execute(
             "SELECT * FROM ffhub_autolike_subscriptions "
-            "WHERE status = 'active' AND provider = 'ffhub' "
+            "WHERE status = 'active' AND sends_done < days_total AND provider = 'ffhub' "
             "ORDER BY created_at DESC LIMIT ?",
             (limit,),
         ) as cur:
@@ -2392,7 +2441,7 @@ class Database:
     async def is_autolike_active(self, subscription_id: int) -> bool:
         async with self.db.execute(
             "SELECT 1 FROM ffhub_autolike_subscriptions "
-            "WHERE id = ? AND status = 'active'",
+            "WHERE id = ? AND status = 'active' AND sends_done < days_total",
             (int(subscription_id),),
         ) as cur:
             return await cur.fetchone() is not None
@@ -2413,7 +2462,7 @@ class Database:
                     LIMIT 1
                 ) AS nickname
             FROM ffhub_autolike_subscriptions s
-            WHERE s.status = 'active'
+            WHERE s.status = 'active' AND s.sends_done < s.days_total
             ORDER BY s.provider, s.created_at DESC
             LIMIT ?
             """,
@@ -2432,42 +2481,243 @@ class Database:
             row = await cur.fetchone()
         return dict(row) if row else None
 
-    async def _cancel_autolikes_where(
-        self, where: str, params: tuple[Any, ...]
-    ) -> list[dict[str, Any]]:
+    async def _autolike_paid_totals(self, sub: dict[str, Any]) -> tuple[int, int]:
+        """(dias pagos, centavos pagos) dos pedidos ligados à assinatura.
+
+        Pedido inicial + recompras que somaram dias (autolike_merged_orders).
+        Ativação manual do dono (order_id negativo, sem pedido) = 0/0: dia
+        bônus/grátis nunca vira saldo. Valor do pedido já é o efetivamente
+        pago (revendedor pagou com desconto, estorna pelo desconto).
+        """
+        order_ids: list[int] = []
+        if int(sub.get("order_id") or 0) > 0:
+            order_ids.append(int(sub["order_id"]))
         async with self.db.execute(
-            "SELECT * FROM ffhub_autolike_subscriptions "
-            f"WHERE status = 'active' AND {where}",
-            params,
+            "SELECT order_id FROM autolike_merged_orders WHERE subscription_id = ?",
+            (int(sub["id"]),),
+        ) as cur:
+            order_ids.extend(int(r["order_id"]) for r in await cur.fetchall())
+        if not order_ids:
+            return 0, 0
+        marks = ",".join("?" for _ in order_ids)
+        async with self.db.execute(
+            f"SELECT amount, plan_days, status FROM orders WHERE id IN ({marks})",
+            tuple(order_ids),
         ) as cur:
             rows = [dict(r) for r in await cur.fetchall()]
-        if not rows:
-            return []
-        now = int(time.time())
+        from decimal import Decimal, ROUND_HALF_UP
+
+        paid_days = 0
+        paid_cents = 0
         for row in rows:
-            await self.db.execute(
+            if str(row.get("status") or "") in ("pending", "expired", "failed"):
+                continue
+            days = int(row.get("plan_days") or 0)
+            if days <= 0:
+                continue
+            cents = int(
+                (Decimal(str(row.get("amount") or "0")) * 100).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
+            if cents <= 0:
+                continue
+            paid_days += days
+            paid_cents += cents
+        return paid_days, paid_cents
+
+    async def _autolike_refund_quote_row(self, sub: dict[str, Any]) -> dict[str, Any]:
+        """Cotação do estorno (sem gravar): dias restantes pagos x preço/dia.
+
+        Regra: envios feitos consomem primeiro os dias pagos; dia bônus do
+        dono não estorna; recompra entra na média ponderada (total pago /
+        total de dias pagos); nunca estorna mais que o pago pelos dias que
+        restam, nem de novo o que uma remoção anterior já estornou.
+        """
+        from decimal import Decimal, ROUND_HALF_UP
+
+        done = int(sub.get("sends_done") or 0)
+        total = int(sub.get("days_total") or 0)
+        days_left = max(0, total - done)
+        paid_days, paid_cents = await self._autolike_paid_totals(sub)
+        async with self.db.execute(
+            "SELECT COALESCE(SUM(refund_days),0) AS d, "
+            "COALESCE(SUM(refund_cents),0) AS c FROM autolike_removals "
+            "WHERE subscription_id = ?",
+            (int(sub["id"]),),
+        ) as cur:
+            prev = await cur.fetchone()
+        prev_days = int(prev["d"] or 0) if prev else 0
+        prev_cents = int(prev["c"] or 0) if prev else 0
+        refund_days = min(days_left, max(0, paid_days - done - prev_days))
+        refund_cents = 0
+        if paid_days > 0 and refund_days > 0:
+            refund_cents = int(
+                (Decimal(paid_cents) * refund_days / Decimal(paid_days)).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
+            refund_cents = max(0, min(refund_cents, paid_cents - prev_cents))
+        nickname = sub.get("nickname")
+        if not nickname:
+            async with self.db.execute(
+                "SELECT nickname FROM ffhub_autolike_history "
+                "WHERE subscription_id = ? AND nickname IS NOT NULL "
+                "AND nickname != '' ORDER BY sent_at DESC, id DESC LIMIT 1",
+                (int(sub["id"]),),
+            ) as cur:
+                row = await cur.fetchone()
+            nickname = row["nickname"] if row else None
+        return {
+            **sub,
+            "nickname": nickname,
+            "days_left": days_left,
+            "paid_days": paid_days,
+            "paid_cents": paid_cents,
+            "refund_days": refund_days,
+            "refund_cents": refund_cents,
+        }
+
+    async def autolike_refund_quote(
+        self, subscription_id: int
+    ) -> dict[str, Any] | None:
+        sub = await self.get_autolike_subscription(int(subscription_id))
+        if not sub:
+            return None
+        return await self._autolike_refund_quote_row(sub)
+
+    @_serialized
+    async def remove_autolike_subscription(
+        self,
+        subscription_id: int,
+        *,
+        removed_by: str = "client",
+        actor_user_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Remove o ID e estorna os dias restantes pagos pro saldo.
+
+        Transacional e idempotente: a transição active->cancelled dentro da
+        transação é a trava; toque duplo/retry vê 'cancelled' e devolve
+        already_removed sem estornar de novo. Para envios na hora
+        (next_send_at=0 + status cancelled; rodada confere is_autolike_active
+        antes de cada etapa). Histórico preservado em autolike_removals.
+        """
+        now = int(time.time())
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT * FROM ffhub_autolike_subscriptions WHERE id = ?",
+                (int(subscription_id),),
+            ) as cur:
+                row = await cur.fetchone()
+            if not row:
+                await self.db.rollback()
+                return None
+            sub = dict(row)
+            if sub.get("status") != "active":
+                await self.db.rollback()
+                quote = await self._autolike_refund_quote_row(sub)
+                quote["already_removed"] = True
+                quote["refund_cents"] = 0
+                quote["refund_days"] = 0
+                return quote
+            quote = await self._autolike_refund_quote_row(sub)
+            cur = await self.db.execute(
                 "UPDATE ffhub_autolike_subscriptions "
                 "SET status = 'cancelled', next_send_at = 0, updated_at = ? "
                 "WHERE id = ? AND status = 'active'",
-                (now, int(row["id"])),
+                (now, int(subscription_id)),
             )
-            if int(row["order_id"]) > 0:
+            if not cur.rowcount:
+                await self.db.rollback()
+                quote["already_removed"] = True
+                quote["refund_cents"] = 0
+                quote["refund_days"] = 0
+                return quote
+            if int(sub.get("order_id") or 0) > 0:
                 await self.db.execute(
                     "UPDATE orders SET status = 'cancelled', updated_at = ? "
                     "WHERE id = ? AND status = 'active'",
-                    (now, int(row["order_id"])),
+                    (now, int(sub["order_id"])),
                 )
-        await self.db.commit()
-        return rows
+            refund_cents = int(quote["refund_cents"])
+            await self.db.execute(
+                "INSERT INTO autolike_removals (subscription_id, user_id, "
+                "game_id, provider, removed_by, actor_user_id, days_left, "
+                "refund_days, refund_cents, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(subscription_id), int(sub["user_id"]),
+                    str(sub["game_id"]), str(sub.get("provider") or ""),
+                    str(removed_by),
+                    int(actor_user_id) if actor_user_id is not None else None,
+                    int(quote["days_left"]), int(quote["refund_days"]),
+                    refund_cents, now,
+                ),
+            )
+            if refund_cents > 0:
+                await self.db.execute(
+                    "INSERT INTO wallets (user_id, balance_cents, updated_at) "
+                    "VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+                    "balance_cents = wallets.balance_cents + excluded.balance_cents, "
+                    "updated_at = excluded.updated_at",
+                    (int(sub["user_id"]), refund_cents, now),
+                )
+                await self.db.execute(
+                    "INSERT INTO wallet_transactions (user_id, amount_cents, "
+                    "kind, order_id, description, created_at) "
+                    "VALUES (?, ?, 'autolike_refund', NULL, ?, ?)",
+                    (
+                        int(sub["user_id"]), refund_cents,
+                        f"Estorno Auto Like {sub.get('provider') or ''} "
+                        f"ID {sub['game_id']} "
+                        f"({int(quote['refund_days'])} dias restantes)",
+                        now,
+                    ),
+                )
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
+        quote["status"] = "cancelled"
+        quote["already_removed"] = False
+        quote["removed_by"] = str(removed_by)
+        quote["balance_cents"] = await self.get_balance_cents(int(sub["user_id"]))
+        return quote
 
-    async def cancel_autolike_by_uid(self, game_id: str) -> list[dict[str, Any]]:
-        """Remove o ID do Auto Like 500 e do 220. Retorna as assinaturas encerradas."""
-        return await self._cancel_autolikes_where("game_id = ?", (str(game_id),))
+    async def _cancel_autolikes_where(
+        self, where: str, params: tuple[Any, ...], *, removed_by: str = "owner",
+        actor_user_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT id FROM ffhub_autolike_subscriptions "
+            f"WHERE status = 'active' AND {where}",
+            params,
+        ) as cur:
+            ids = [int(r["id"]) for r in await cur.fetchall()]
+        removed = []
+        for sub_id in ids:
+            result = await self.remove_autolike_subscription(
+                sub_id, removed_by=removed_by, actor_user_id=actor_user_id
+            )
+            if result and not result.get("already_removed"):
+                removed.append(result)
+        return removed
+
+    async def cancel_autolike_by_uid(
+        self, game_id: str, *, actor_user_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Dono remove o ID de todos os planos, com estorno ao cliente."""
+        return await self._cancel_autolikes_where(
+            "game_id = ?", (str(game_id),), actor_user_id=actor_user_id
+        )
 
     async def cancel_autolike_subscription(
-        self, subscription_id: int
+        self, subscription_id: int, *, actor_user_id: int | None = None
     ) -> list[dict[str, Any]]:
-        return await self._cancel_autolikes_where("id = ?", (int(subscription_id),))
+        return await self._cancel_autolikes_where(
+            "id = ?", (int(subscription_id),), actor_user_id=actor_user_id
+        )
 
     async def get_ffhub_autolike_status(
         self, game_id: str
@@ -2549,7 +2799,7 @@ class Database:
             FROM ffhub_autolike_subscriptions s
             LEFT JOIN ffhub_autolike_history h
               ON h.subscription_id = s.id
-            WHERE s.status = 'active' AND s.provider = 'ffhub'
+            WHERE s.status = 'active' AND s.sends_done < s.days_total AND s.provider = 'ffhub'
             GROUP BY s.id
             ORDER BY s.created_at DESC
             LIMIT ?
@@ -2563,7 +2813,7 @@ class Database:
         now = int(time.time())
         async with self.db.execute(
             "SELECT * FROM ffhub_autolike_subscriptions "
-            "WHERE status = 'active' AND provider = 'ffhub' "
+            "WHERE status = 'active' AND sends_done < days_total AND provider = 'ffhub' "
             "AND next_send_at <= ? "
             "ORDER BY next_send_at ASC LIMIT ?",
             (now, limit),
@@ -2576,7 +2826,7 @@ class Database:
         await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET next_send_at = ?, updated_at = ? "
-            "WHERE id = ? AND status = 'active'",
+            "WHERE id = ? AND status = 'active' AND sends_done < days_total",
             (next_autolike_send_epoch(now), now, subscription_id),
         )
         await self.db.commit()
@@ -2600,8 +2850,8 @@ class Database:
         if not row:
             return None
 
-        sends_done = int(row["sends_done"]) + 1
         days_total = int(row["days_total"])
+        sends_done = min(days_total, int(row["sends_done"]) + 1)
         if row["status"] == "cancelled":
             # Removido pelo dono durante o envio: registra o que já saiu,
             # mas não reativa a assinatura.
@@ -2671,7 +2921,7 @@ class Database:
         await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET next_send_at = ?, last_result = ?, updated_at = ? "
-            "WHERE id = ? AND status = 'active'",
+            "WHERE id = ? AND status = 'active' AND sends_done < days_total",
             (
                 next_autolike_send_epoch(now),
                 result_text,
@@ -2704,7 +2954,7 @@ class Database:
         cur = await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET next_send_at = ?, last_result = ?, updated_at = ? "
-            "WHERE id = ? AND status = 'active'",
+            "WHERE id = ? AND status = 'active' AND sends_done < days_total",
             (next_at, result_text, now, subscription_id),
         )
         await self.db.commit()
@@ -2732,7 +2982,7 @@ class Database:
         async with self.db.execute(
             """
             SELECT * FROM ffhub_autolike_subscriptions
-            WHERE status = 'active'
+            WHERE status = 'active' AND sends_done < days_total
               AND provider = 'autosystem'
               AND next_send_at <= ?
             ORDER BY next_send_at ASC

@@ -20,7 +20,8 @@ from app.database import Database
 from app.autolike_report import REGIONS, activation_text, send_fancy
 from app.owner_auth import resolve_owner_id
 from app.services.ffhub_shop import FFHubShopApi, parse_like_delivery
-from app.utils import clean_game_id
+from app.handlers.common import removal_text
+from app.utils import clean_game_id, format_price
 
 router = Router(name="owner_autolike")
 
@@ -55,7 +56,6 @@ async def cmd_owner_autolike(
     db: Database,
     kasane500_api,
     bot: Bot,
-    kasane_etapas=None,
 ) -> None:
     owner_id = await resolve_owner_id(message, bot, config)
     if owner_id is None:
@@ -67,7 +67,7 @@ async def cmd_owner_autolike(
         await message.reply(
             "<b>AUTO LIKE • DONO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Ativar (todas as regiões, menos Rússia e Índia; região detectada na verificação de ID ou informada no fim):\n"
+            "Ativar (região BR):\n"
             "<code>/autolike 220 ID DIAS</code> — 220 likes/dia às 04:10\n"
             "<code>/autolike 500 ID DIAS</code> — aprox. 500 a 1.000 likes/dia às 04:10\n"
             "<code>/autolike 720 ID DIAS</code> — 720 likes/dia às 13:01\n"
@@ -80,7 +80,7 @@ async def cmd_owner_autolike(
             "<code>/autolike status ID</code>\n"
             "<code>/autolike cancel ID</code>\n"
             "<code>/removerid</code> — remover ID de qualquer plano\n\n"
-            "1 envio por dia, todas as regiões menos Rússia e Índia.\n"
+            "1 envio por dia, região BR.\n"
             "Mesmo ID + mesmo plano: os dias somam, sem duplicar envio."
         )
         return
@@ -202,8 +202,8 @@ async def cmd_owner_autolike(
             await message.reply("ID inválido.")
             return
 
-        removed = await db.cancel_autolike_by_uid(uid)
-        await message.reply(_removed_text(uid, removed))
+        text, markup = await _removal_menu_for_uid(db, uid)
+        await message.reply(text, reply_markup=markup)
         return
 
     # /autolike [220|500|720|2220] ID DIAS [BR] — sem plano, é o 500 (compat).
@@ -247,29 +247,15 @@ async def cmd_owner_autolike(
         await message.reply(f"Use entre <b>1 e {max_days} dias</b>.")
         return
 
-    # Região: informada no comando ou detectada na verificação de ID
-    # (info própria). Todas menos Rússia e Índia.
-    from app.handlers.paid_autolike import _verificar_id
-    from app.services.kasane_etapas import regiao_bloqueada
-
-    region = rest[2].upper() if len(rest) >= 3 else None
-    info = await _verificar_id(kasane_etapas, uid)
-    if info.encontrado and (info.bloqueada or regiao_bloqueada(info.regiao)):
+    region = rest[2].upper() if len(rest) >= 3 else "BR"
+    if region != "BR":
+        # O envio diário não recebe outra região: trava BR dizendo na tela.
         await message.reply(
-            "<b>Região não atendida.</b>\n\n"
-            f"A conta <code>{uid}</code> é da região "
-            f"<b>{info.regiao}</b> (Rússia/Índia). Nada foi ativado."
+            "<b>Região não disponível.</b>\n\n"
+            "Os envios de Auto Like funcionam somente para contas da "
+            "região <b>BR</b> no momento. Nada foi ativado."
         )
         return
-    if region and regiao_bloqueada(region):
-        await message.reply(
-            "<b>Região não atendida.</b>\n\n"
-            "Os envios de Auto Like funcionam para todas as regiões, "
-            "menos <b>Rússia e Índia</b>. Nada foi ativado."
-        )
-        return
-    if not region:
-        region = str(info.regiao or "BR").upper() if info.encontrado else "BR"
 
     provider = {"220": "autosystem", "500": "ffhub", "720": "kasane720", "2220": "reserva2220"}[plan]
     plan_label, per_send = {
@@ -461,9 +447,6 @@ async def cmd_owner_autolike(
             per_send=per_send,
             next_send_ts=int(next_send_ts) if next_send_ts else None,
             footer=footer,
-            nickname=info.nick if info.encontrado else None,
-            level=info.nivel if info.encontrado else None,
-            likes_before=info.likes if info.encontrado else None,
         ),
         reply_to_message_id=message.message_id,
         **(
@@ -492,14 +475,84 @@ def _plan_label(sub: dict) -> str:
 def _removed_text(uid: str, removed: list[dict]) -> str:
     if not removed:
         return "Esse ID não está cadastrado em nenhum Auto Like ativo (220, 500, 720 ou 2220)."
-    plans = ", ".join(sorted({f"Auto Like {_plan_label(s)}" for s in removed}))
-    return (
-        "<b>ID removido do Auto Like</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"ID: <code>{uid}</code>\n"
-        f"Plano: <b>{plans}</b>\n\n"
-        "Esse ID não recebe mais likes automáticos."
-    )
+    lines = [
+        "<b>ID removido do Auto Like</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"ID: <code>{uid}</code>",
+    ]
+    for sub in removed:
+        nick = str(sub.get("nickname") or "").strip()
+        lines.append(
+            f"Plano: <b>Auto Like {_plan_label(sub)}</b>"
+            + (f" · {html.escape(nick)}" if nick else "")
+        )
+        lines.append(f"Cliente: <code>{sub.get('user_id')}</code>")
+        lines.append(
+            f"Dias restantes: <b>{int(sub.get('days_left') or 0)}</b> · "
+            f"Estorno pro saldo dele: "
+            f"<b>R$ {format_price(int(sub.get('refund_cents') or 0) / 100)}</b>"
+        )
+    lines.append("")
+    lines.append("Esse ID não recebe mais likes automáticos. Cliente avisado.")
+    return "\n".join(lines)
+
+
+async def _notify_client_removed(bot: Bot, db: Database, result: dict) -> None:
+    """Avisa o cliente (no idioma dele) da remoção pelo dono + estorno."""
+    from types import SimpleNamespace
+
+    from app.i18n import user_lang
+
+    try:
+        lang = await user_lang(
+            db, SimpleNamespace(id=int(result["user_id"]), language_code=None)
+        )
+        await bot.send_message(
+            int(result["user_id"]),
+            removal_text(lang, result, "removed_by_owner_notice"),
+        )
+    except Exception:  # noqa: BLE001 - cliente pode ter bloqueado o bot
+        pass
+
+
+async def _removal_menu_for_uid(
+    db: Database, uid: str
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Planos ativos daquele ID, pra dono confirmar um a um com estorno."""
+    subs = [
+        sub
+        for sub in await db.autolike_subscriptions_for(game_id=uid, limit=20)
+        if sub.get("status") == "active"
+        and int(sub.get("sends_done") or 0) < int(sub.get("days_total") or 0)
+    ]
+    if not subs:
+        return _removed_text(uid, []), None
+    lines = [
+        "<b>REMOVER ID DO AUTO LIKE</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"ID: <code>{uid}</code>",
+        "Toque no plano que deseja remover (cliente é avisado e estornado):",
+        "",
+    ]
+    rows = []
+    for sub in subs:
+        plan = _plan_label(sub)
+        quote = await db.autolike_refund_quote(int(sub["id"])) or {}
+        done = int(sub.get("sends_done") or 0)
+        total = int(sub.get("days_total") or 0)
+        lines.append(
+            f"• <b>{plan}</b> · {done}/{total} · cliente "
+            f"<code>{sub.get('user_id')}</code> · estorno "
+            f"R$ {format_price(int(quote.get('refund_cents') or 0) / 100)}"
+        )
+        rows.append(
+            [InlineKeyboardButton(
+                text=f"Remover {plan} · {uid}",
+                callback_data=f"alrm:ask:{sub['id']}",
+            )]
+        )
+    rows.append([InlineKeyboardButton(text="Fechar", callback_data="alrm:close")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def _removal_menu(db: Database) -> tuple[str, InlineKeyboardMarkup | None]:
@@ -520,10 +573,13 @@ async def _removal_menu(db: Database) -> tuple[str, InlineKeyboardMarkup | None]
         nick = str(sub.get("nickname") or "").strip()
         done = int(sub.get("sends_done") or 0)
         total = int(sub.get("days_total") or 0)
+        quote = await db.autolike_refund_quote(int(sub["id"])) or {}
         lines.append(
             f"• <b>{plan}</b> · <code>{sub['game_id']}</code>"
             + (f" · {html.escape(nick)}" if nick else "")
             + f" · {done}/{total}"
+            + f" · cliente <code>{sub.get('user_id')}</code>"
+            + f" · estorno R$ {format_price(int(quote.get('refund_cents') or 0) / 100)}"
         )
         label = f"{plan} · {sub['game_id']}"
         if nick:
@@ -554,8 +610,8 @@ async def cmd_remove_autolike_id(
         if not _valid_uid(uid):
             await message.reply("ID inválido.")
             return
-        removed = await db.cancel_autolike_by_uid(uid)
-        await message.reply(_removed_text(uid, removed))
+        text, markup = await _removal_menu_for_uid(db, uid)
+        await message.reply(text, reply_markup=markup)
         return
 
     text, markup = await _removal_menu(db)
@@ -567,6 +623,7 @@ async def cb_remove_autolike_id(
     call: CallbackQuery,
     config: Config,
     db: Database,
+    bot: Bot,
 ) -> None:
     if not call.from_user or call.from_user.id not in config.admin_ids:
         await call.answer("Exclusivo dos donos.", show_alert=True)
@@ -604,17 +661,25 @@ async def cb_remove_autolike_id(
 
     if action == "ask":
         await call.answer()
+        quote = await db.autolike_refund_quote(sub_id) or {}
+        nick = str(quote.get("nickname") or sub.get("nickname") or "").strip()
         await call.message.edit_text(
             "<b>Confirmar remoção?</b>\n\n"
             f"Plano: <b>Auto Like {_plan_label(sub)}</b>\n"
-            f"ID: <code>{sub['game_id']}</code>\n"
-            f"Envios: <b>{int(sub.get('sends_done') or 0)}/{int(sub.get('days_total') or 0)}</b>\n\n"
-            "Depois de remover, esse ID para de receber likes.",
+            + (f"Nick: <b>{html.escape(nick)}</b>\n" if nick else "")
+            + f"ID: <code>{sub['game_id']}</code>\n"
+            f"Cliente: <code>{sub.get('user_id')}</code>\n"
+            f"Envios: <b>{int(sub.get('sends_done') or 0)}/{int(sub.get('days_total') or 0)}</b>\n"
+            f"Dias restantes: <b>{int(quote.get('days_left') or 0)}</b>\n"
+            f"Estorno pro saldo do cliente: "
+            f"<b>R$ {format_price(int(quote.get('refund_cents') or 0) / 100)}</b>\n\n"
+            "Depois de remover, esse ID para de receber likes e o cliente "
+            "é avisado com o estorno.",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
-                            text="Sim, remover",
+                            text="Sim, remover e estornar",
                             callback_data=f"alrm:do:{sub_id}",
                         ),
                         InlineKeyboardButton(
@@ -627,7 +692,14 @@ async def cb_remove_autolike_id(
         return
 
     if action == "do":
-        removed = await db.cancel_autolike_subscription(sub_id)
+        result = await db.remove_autolike_subscription(
+            sub_id, removed_by="owner", actor_user_id=call.from_user.id
+        )
+        removed = (
+            [result] if result and not result.get("already_removed") else []
+        )
+        if removed:
+            await _notify_client_removed(bot, db, result)
         await call.answer("ID removido." if removed else "Já estava removido.")
         await call.message.edit_text(
             _removed_text(str(sub["game_id"]), removed),
