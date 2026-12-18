@@ -195,7 +195,6 @@ _POR_CALLBACK: list[tuple[str, str]] = [
     ("xs:gifts", "presente"),
     ("kp:presentes", "presente"),
     ("kp:itens", "presente"),
-    ("kp:msg:", "presente"),
     ("menu:account", "conta"),
     ("menu:orders", "historico"),
     ("menu:support", "ajuda"),

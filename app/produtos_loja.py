@@ -211,7 +211,6 @@ async def executar_compra(
     order: dict,
     destino: str,
     tipo_destino: str,
-    mensagem_presente: str = "",
     max_attempts: int = 90,
     poll_delay: float = 10.0,
     sleep=asyncio.sleep,
@@ -268,7 +267,6 @@ async def executar_compra(
                 tipo_destino=tipo_destino,
                 chave_idempotencia=chave_idempotencia,
                 custo_esperado_centavos=int(meta.get("custo_centavos") or 0),
-                mensagem_presente=mensagem_presente,
             )
         except KasaneNetworkError as exc:
             last_detail = f"rede: {exc}"

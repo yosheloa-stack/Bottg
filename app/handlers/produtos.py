@@ -70,13 +70,11 @@ class ProdutoFlow(StatesGroup):
     waiting_destino = State()
     waiting_search = State()
     confirming = State()
-    waiting_msg_choice = State()
-    waiting_msg_text = State()
 
 
 # Tipos vendidos como presente (fluxo FFD Shop, Yosh 17/12 21:46):
 # menu Presentes -> passe/pacotes/itens -> ID -> nick/região -> reserva
-# do saldo -> customizar mensagem Sim/Não -> envio -> coletar no correio.
+# do saldo -> envio direto (sem mensagem de presente) -> coletar no correio.
 PRESENTE_TIPOS = {"passe", "ninja", "item", "pacote"}
 
 
@@ -1057,14 +1055,11 @@ async def cb_confirm(
             return
 
         order = await db.get_order(order_id)
+        await state.update_data(order_id=order_id, destino="")
         if product.tipo in PRESENTE_TIPOS:
-            # Reserva feita (débito idempotente): pergunta da mensagem
-            # do presente ANTES de enviar, igual FFD Shop.
-            await state.set_state(ProdutoFlow.waiting_msg_choice)
-            await state.update_data(
-                order_id=order_id, destino=destino, tipo_destino=tipo_destino,
-                produto_nome=product.nome,
-            )
+            # Reserva feita (débito idempotente): envio direto, sem
+            # mensagem de presente em lugar nenhum (Yosh 17/12).
+            nick = str(data.get("nick") or "")
             await _ack(query, "Saldo reservado.")
             await edit_screen(
                 query,
@@ -1072,29 +1067,27 @@ async def cb_confirm(
                 f"Antes: R$ {_brl(balance)} -> Reservado: R$ {_brl(balance - cents)}\n"
                 "O valor só é debitado de vez no sucesso do envio; "
                 "se não entregar, é estornado.\n\n"
-                "Gostaria de <b>customizar a mensagem</b> do presente?",
-                InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="Sim", callback_data="kp:msg:sim"),
-                    InlineKeyboardButton(text="Não", callback_data="kp:msg:nao"),
-                ]]),
+                f"Iniciando envio de 1x <b>{html.escape(product.nome.upper())}</b>"
+                + (f" para <b>{html.escape(nick)}</b>" if nick else "")
+                + f" (ID <code>{html.escape(destino if tipo_destino == 'id' else 'token')}</code>).",
+                back_home(),
             )
-            return
-        await state.update_data(order_id=order_id, destino="")
-        await _ack(query, "Processando compra...")
-        await edit_screen(
-            query,
-            "<b>Processando sua compra...</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"Produto: <b>{html.escape(product.nome)}</b>\n"
-            f"Pedido: <code>#{order_id}</code>\n\n"
-            "Você recebe o comprovante aqui assim que a entrega confirmar. "
-            "Não compre de novo enquanto processa.",
-            back_home(),
-        )
+        else:
+            await _ack(query, "Processando compra...")
+            await edit_screen(
+                query,
+                "<b>Processando sua compra...</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"Produto: <b>{html.escape(product.nome)}</b>\n"
+                f"Pedido: <code>#{order_id}</code>\n\n"
+                "Você recebe o comprovante aqui assim que a entrega confirmar. "
+                "Não compre de novo enquanto processa.",
+                back_home(),
+            )
     _launch_execution(db, kasane_produtos, bot, config, order, destino, tipo_destino)
 
 
-def _launch_execution(db, api, bot, config, order, destino, tipo_destino, mensagem=""):
+def _launch_execution(db, api, bot, config, order, destino, tipo_destino):
     order_id = int(order["id"])
 
     async def _run() -> None:
@@ -1102,7 +1095,6 @@ def _launch_execution(db, api, bot, config, order, destino, tipo_destino, mensag
             await executar_compra(
                 db=db, api=api, bot=bot, config=config, order=order,
                 destino=destino, tipo_destino=tipo_destino,
-                mensagem_presente=mensagem,
             )
         except Exception:  # noqa: BLE001
             logger.exception("Falha inesperada na compra de produto %s", order_id)
@@ -1114,49 +1106,3 @@ def _launch_execution(db, api, bot, config, order, destino, tipo_destino, mensag
     asyncio.create_task(_run(), name=f"kasane-produto-{order_id}")
 
 
-async def _enviar_presente(query_or_message, state, db, kasane_produtos, bot, config, mensagem):
-    data = await state.get_data()
-    order_id = data.get("order_id")
-    destino = str(data.get("destino") or "")
-    tipo_destino = str(data.get("tipo_destino") or "id")
-    nome = str(data.get("produto_nome") or "Presente")
-    nick = str(data.get("nick") or "")
-    await state.clear()
-    if not order_id or not destino:
-        return
-    order = await db.get_order(int(order_id))
-    if not order or order["status"] != "sending":
-        return
-    texto = (
-        f"Iniciando envio de 1x <b>{html.escape(nome.upper())}</b>"
-        + (f" para <b>{html.escape(nick)}</b>" if nick else "")
-        + f" (ID <code>{html.escape(destino if tipo_destino == 'id' else 'token')}</code>)."
-    )
-    if isinstance(query_or_message, CallbackQuery):
-        await edit_screen(query_or_message, texto, back_home())
-    else:
-        await query_or_message.answer(texto, reply_markup=back_home())
-    _launch_execution(db, kasane_produtos, bot, config, order, destino, tipo_destino, mensagem)
-
-
-@router.callback_query(F.data.in_({"kp:msg:sim", "kp:msg:nao"}))
-async def cb_msg_choice(query, state, db, kasane_produtos, bot, config):
-    await _ack(query)
-    if query.data == "kp:msg:sim":
-        await state.set_state(ProdutoFlow.waiting_msg_text)
-        await edit_screen(
-            query,
-            "Envie a <b>mensagem do presente</b> (até 100 caracteres).",
-            InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="Usar mensagem padrão", callback_data="kp:msg:nao")]
-            ]),
-        )
-        return
-    await _enviar_presente(query, state, db, kasane_produtos, bot, config, "")
-
-
-@router.message(ProdutoFlow.waiting_msg_text, F.chat.type == "private", F.text.regexp(r"^(?!/).+"))
-async def msg_text_receive(message, state, db, kasane_produtos, bot, config):
-    mensagem = (message.text or "").strip()[:100]
-    await message.answer("Mensagem personalizada registrada.")
-    await _enviar_presente(message, state, db, kasane_produtos, bot, config, mensagem)

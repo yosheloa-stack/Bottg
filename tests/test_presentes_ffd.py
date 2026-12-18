@@ -96,7 +96,7 @@ def test_lista_numerada_preco_item(tmp_path, monkeypatch):
     assert [b.text for b in buttons(seen["markup"])][:2] == ["1", "2"]
 
 
-def test_sucesso_presente_mensagem_e_correio(tmp_path):
+def test_sucesso_presente_sem_mensagem_e_correio(tmp_path):
     db = Database(str(tmp_path / "bot.db"))
     asyncio.run(db.connect())
     asyncio.run(db.credit_wallet(USER, 10000, description="seed"))
@@ -135,12 +135,25 @@ def test_sucesso_presente_mensagem_e_correio(tmp_path):
     result = asyncio.run(executar_compra(
         db=db, api=Api(), bot=bot, config=SimpleNamespace(admin_ids=[]),
         order=order, destino="12345678", tipo_destino="id",
-        mensagem_presente="Parabéns!", max_attempts=3, poll_delay=0,
+        max_attempts=3, poll_delay=0,
         sleep=lambda _: asyncio.sleep(0),
     ))
     assert result == "delivered"
-    assert calls[0]["mensagem_presente"] == "Parabéns!"
+    assert "mensagem_presente" not in calls[0]
     joined = "\n".join(bot.messages)
     assert "entregue com sucesso" in joined
     assert "JogadorX" in joined and "BR" in joined
     assert "coletar no correio" in joined
+
+
+def test_sem_mensagem_presente_em_lugar_nenhum():
+    """Yosh 17/12: sem mensagem de presente em lugar nenhum do Bottg."""
+    from pathlib import Path
+
+    app = Path(__file__).resolve().parent.parent / "app"
+    proibidos = ("mensagem_presente", "kp:msg", "customizar a mensagem",
+                 "waiting_msg", "cb_msg_choice")
+    for py in app.rglob("*.py"):
+        texto = py.read_text(encoding="utf-8")
+        for termo in proibidos:
+            assert termo not in texto, f"{termo} ainda em {py}"
