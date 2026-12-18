@@ -308,6 +308,12 @@ def test_toque_duplo_um_pedido_um_debito(tmp_path):
             cb_confirm(FakeQuery(), **kwargs),
             cb_confirm(FakeQuery(), **kwargs),
         )
+        # Presente: reserva feita, envio só depois do Sim/Não da mensagem.
+        from app.handlers.produtos import cb_msg_choice
+
+        q = FakeQuery()
+        q.data = "kp:msg:nao"
+        await cb_msg_choice(q, **kwargs)
         await asyncio.sleep(0.2)  # deixa a task de execução terminar
 
     asyncio.run(double_tap())

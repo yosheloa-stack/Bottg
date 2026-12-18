@@ -80,7 +80,7 @@ def more_menu() -> InlineKeyboardMarkup:
     # kasane (kp:menu). O caminho legado local saiu da venda; pedidos
     # antigos preservados.
     kb = InlineKeyboardBuilder()
-    kb.row(InlineKeyboardButton(text="Presentes e itens", callback_data="kp:menu"))
+    kb.row(InlineKeyboardButton(text="Presentes", callback_data="kp:presentes"))
     kb.row(
         InlineKeyboardButton(text="Passe de Elite", callback_data="kp:cat:passe"),
         InlineKeyboardButton(text="Diamantes", callback_data="kp:cat:dima"),

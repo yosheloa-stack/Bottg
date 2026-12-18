@@ -70,7 +70,7 @@ def test_menu_comprar_estrutura_2220_destaque_e_voltar():
         ["shop:auto220", "shop:auto500"],
         ["shop:auto720", "shop:auto2220"],
         ["kp:cat:passe", "kp:menu"],
-        ["kp:menu"],
+        ["kp:presentes"],
         ["shop:vip", "shop:rent"],
         ["shop:reseller"],
         ["nav:v2:home"],
@@ -81,7 +81,7 @@ def test_menu_comprar_estrutura_2220_destaque_e_voltar():
     assert not any("2000" in label for label in labels)
     assert "Auto Like 220 — R$ 0,60/dia" in labels
     assert "Diamantes e itens" in labels
-    assert "Presentes e Snickers" in labels
+    assert "Presentes" in labels
     assert "VIP" in labels
     assert labels[-1] == "‹ Menu"
 

@@ -102,7 +102,7 @@ def products_menu(
         ),
         InlineKeyboardButton(text=t(lang, "btn_diamonds"), callback_data="kp:menu"),
     )
-    kb.row(InlineKeyboardButton(text=t(lang, "btn_more"), callback_data="kp:menu"))
+    kb.row(InlineKeyboardButton(text=t(lang, "btn_more"), callback_data="kp:presentes"))
     kb.row(
         InlineKeyboardButton(text=t(lang, "btn_vip_short"), callback_data="shop:vip"),
         InlineKeyboardButton(

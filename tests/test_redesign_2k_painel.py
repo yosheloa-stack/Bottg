@@ -70,12 +70,12 @@ def test_comprar_com_preco_no_botao_e_diamante_unico():
     assert "shop:likes2k" not in callbacks
     assert "Auto Like 220 — R$ 0,60/dia" in labels
     assert "kp:cat:passe" in callbacks  # passe via Loja kasane
-    assert callbacks.count("kp:menu") == 2  # diamantes + presentes, Loja kasane
+    assert callbacks.count("kp:menu") == 1 and "kp:presentes" in callbacks
     assert "xs:dima" not in callbacks
     # menu antigo também não tem segunda entrada de diamantes
     old_callbacks = [b.callback_data for b in buttons(more_menu())]
     assert "xs:dima" not in old_callbacks
-    assert old_callbacks.count("kp:menu") == 1
+    assert old_callbacks.count("kp:presentes") == 1
 
 
 def test_welcome_com_nome_e_saldo(tmp_path):

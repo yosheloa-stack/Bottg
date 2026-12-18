@@ -70,6 +70,14 @@ class ProdutoFlow(StatesGroup):
     waiting_destino = State()
     waiting_search = State()
     confirming = State()
+    waiting_msg_choice = State()
+    waiting_msg_text = State()
+
+
+# Tipos vendidos como presente (fluxo FFD Shop, Yosh 17/12 21:46):
+# menu Presentes -> passe/pacotes/itens -> ID -> nick/região -> reserva
+# do saldo -> customizar mensagem Sim/Não -> envio -> coletar no correio.
+PRESENTE_TIPOS = {"passe", "ninja", "item", "pacote"}
 
 
 async def _ack(query: CallbackQuery, text: str | None = None) -> None:
@@ -116,13 +124,14 @@ async def _catalog_or_none(
 
 def _menu_markup() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(text="Presentes", callback_data="kp:presentes"))
     kb.row(
         InlineKeyboardButton(text=CATEGORY_LABELS["dima"], callback_data="kp:cat:dima"),
         InlineKeyboardButton(text=CATEGORY_LABELS["passe"], callback_data="kp:cat:passe"),
     )
     kb.row(
         InlineKeyboardButton(text=CATEGORY_LABELS["ninja"], callback_data="kp:cat:ninja"),
-        InlineKeyboardButton(text=CATEGORY_LABELS["item"], callback_data="kp:cat:item"),
+        InlineKeyboardButton(text=CATEGORY_LABELS["item"], callback_data="kp:itens"),
     )
     kb.row(
         InlineKeyboardButton(text=CATEGORY_LABELS["pacote"], callback_data="kp:cat:pacote"),
@@ -185,6 +194,136 @@ async def cmd_loja(
         MENU_TEXT + f"\n\nSeu saldo: <b>R$ {_brl(balance)}</b>",
         reply_markup=_menu_markup(),
     )
+
+
+@router.callback_query(F.data == "kp:presentes")
+async def cb_presentes(
+    query: CallbackQuery,
+    state: FSMContext,
+    db: Database,
+    kasane_produtos: KasaneProductsApi,
+) -> None:
+    """MENU PRESENTES igual FFD Shop: passe/pacotes com preço no botão
+    + Itens da loja (categorias Moda/Coleção/Armas)."""
+    await _ack(query)
+    await state.clear()
+    products = await _catalog_or_none(query, kasane_produtos)
+    if products is None:
+        return
+    kb = InlineKeyboardBuilder()
+    for tipo in ("passe", "ninja", "pacote"):
+        for product, cents in await _priced(
+            db, [p for p in products if p.tipo == tipo], query.from_user.id
+        ):
+            kb.row(InlineKeyboardButton(
+                text=f"R$ {_brl(cents)} - {product.nome.upper()}"[:60],
+                callback_data=f"kp:p:{product.ref}",
+            ))
+    if any(p.tipo == "item" for p in products):
+        kb.row(InlineKeyboardButton(text="Itens da loja", callback_data="kp:itens"))
+    kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data="menu:products"))
+    balance = await db.get_balance_cents(query.from_user.id)
+    await edit_screen(
+        query,
+        "<b>MENU PRESENTES</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Selecione uma opção. O presente cai direto na conta do ID "
+        "informado — é só coletar no correio do jogo.\n\n"
+        f"Seu saldo: <b>R$ {_brl(balance)}</b>",
+        kb.as_markup(),
+    )
+
+
+@router.callback_query(F.data == "kp:itens")
+async def cb_itens(
+    query: CallbackQuery,
+    db: Database,
+    kasane_produtos: KasaneProductsApi,
+) -> None:
+    """Itens da loja: categorias (Moda/Coleção/Armas) do catálogo."""
+    await _ack(query)
+    products = await _catalog_or_none(query, kasane_produtos)
+    if products is None:
+        return
+    items = [p for p in products if p.tipo == "item"]
+    priced = await _priced(db, items, query.from_user.id)
+    categories: list[str] = []
+    for product, _ in priced:
+        name = product.categoria or "Outros"
+        if name not in categories:
+            categories.append(name)
+    if not categories:
+        await edit_screen(
+            query,
+            "<b>Itens da loja</b>\n\nNenhum item disponível no momento.",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="‹ Voltar", callback_data="kp:presentes")]
+            ]),
+        )
+        return
+    kb = InlineKeyboardBuilder()
+    for name in categories:
+        count = sum(1 for p, _ in priced if (p.categoria or "Outros") == name)
+        kb.row(InlineKeyboardButton(
+            text=f"{name} ({count})"[:60],
+            callback_data=f"kp:icat:{_cat_ref(name)}:0",
+        ))
+    kb.row(InlineKeyboardButton(text="Buscar por nome", callback_data="kp:search"))
+    kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data="kp:presentes"))
+    await edit_screen(
+        query,
+        "<b>Itens da loja</b>\n━━━━━━━━━━━━━━━━━━━━\nSelecione uma categoria:",
+        kb.as_markup(),
+    )
+
+
+async def _show_numbered(
+    query: CallbackQuery,
+    db: Database,
+    *,
+    title: str,
+    products: list[KasaneProduct],
+    page: int,
+    page_callback: str,
+    back_callback: str,
+) -> None:
+    """Lista numerada preço - item + botões de número (igual FFD Shop)."""
+    priced = await _priced(db, products, query.from_user.id)
+    if not priced:
+        await edit_screen(
+            query,
+            f"{title}\n\nNenhum item disponível no momento.",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="‹ Voltar", callback_data=back_callback)]
+            ]),
+        )
+        return
+    size = 10
+    pages = max(1, (len(priced) + size - 1) // size)
+    page = max(0, min(page, pages - 1))
+    chunk = priced[page * size:(page + 1) * size]
+    lines = [title, "━━━━━━━━━━━━━━━━━━━━", "<b>Lista de itens</b>", ""]
+    for i, (product, cents) in enumerate(chunk, start=1):
+        lines.append(f"{i}. R$ {_brl(cents)} - {html.escape(product.nome.upper())}")
+    lines += ["", "Selecione uma opção abaixo:"]
+    if pages > 1:
+        lines.append(f"Página {page + 1}/{pages}")
+    kb = InlineKeyboardBuilder()
+    buttons = [
+        InlineKeyboardButton(text=str(i), callback_data=f"kp:p:{product.ref}")
+        for i, (product, _) in enumerate(chunk, start=1)
+    ]
+    for i in range(0, len(buttons), 5):
+        kb.row(*buttons[i:i + 5])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="‹ Anterior", callback_data=f"{page_callback}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton(text="Próxima ›", callback_data=f"{page_callback}:{page + 1}"))
+    if nav:
+        kb.row(*nav)
+    kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data=back_callback))
+    await edit_screen(query, "\n".join(lines), kb.as_markup())
 
 
 async def _priced(
@@ -336,6 +475,8 @@ async def cb_item_category(
     db: Database,
     kasane_produtos: KasaneProductsApi,
 ) -> None:
+    """Categoria de itens: subcategorias (Emotes, Mochilas...) quando o
+    catálogo traz, senão lista numerada direto."""
     await _ack(query)
     parts = query.data.split(":")
     if len(parts) != 4:
@@ -352,15 +493,85 @@ async def cb_item_category(
     if category is None:
         await edit_screen(query, UNAVAILABLE_TEXT, _menu_markup())
         return
-    await _show_list(
-        query,
-        db,
+    in_cat = [p for p in items if (p.categoria or "Outros") == category]
+    priced = await _priced(db, in_cat, query.from_user.id)
+    subs: list[str] = []
+    for product, _ in priced:
+        sub = (product.subcategoria or "").strip()
+        if sub and sub not in subs:
+            subs.append(sub)
+    if subs:
+        kb = InlineKeyboardBuilder()
+        for sub in subs:
+            count = sum(1 for p, _ in priced if (p.subcategoria or "").strip() == sub)
+            kb.row(InlineKeyboardButton(
+                text=f"{sub} ({count})"[:60],
+                callback_data=f"kp:isub:{ref}:{_cat_ref(sub)}:0",
+            ))
+        sem_sub = [p for p, _ in priced if not (p.subcategoria or "").strip()]
+        if sem_sub:
+            kb.row(InlineKeyboardButton(
+                text=f"Outros ({len(sem_sub)})",
+                callback_data=f"kp:isub:{ref}:{_cat_ref('')}:0",
+            ))
+        kb.row(InlineKeyboardButton(text="‹ Voltar", callback_data="kp:itens"))
+        await edit_screen(
+            query,
+            f"<b>Itens da loja - {html.escape(category)}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\nSelecione uma subcategoria:",
+            kb.as_markup(),
+        )
+        return
+    await _show_numbered(
+        query, db,
         title=f"<b>{html.escape(category.upper())}</b>",
-        products=[p for p in items if (p.categoria or "Outros") == category],
+        products=in_cat,
         page=int(page_raw) if page_raw.isdigit() else 0,
         page_callback=f"kp:icat:{ref}",
-        back_callback="kp:cat:item",
-        empty_text="Nenhum item disponível nesta categoria agora.",
+        back_callback="kp:itens",
+    )
+
+
+@router.callback_query(F.data.startswith("kp:isub:"))
+async def cb_item_subcategory(
+    query: CallbackQuery,
+    db: Database,
+    kasane_produtos: KasaneProductsApi,
+) -> None:
+    await _ack(query)
+    parts = query.data.split(":")
+    if len(parts) != 5:
+        return
+    cat_ref, sub_ref, page_raw = parts[2], parts[3], parts[4]
+    products = await _catalog_or_none(query, kasane_produtos)
+    if products is None:
+        return
+    items = [p for p in products if p.tipo == "item"]
+    category = next(
+        (p.categoria or "Outros" for p in items if _cat_ref(p.categoria or "Outros") == cat_ref),
+        None,
+    )
+    if category is None:
+        await edit_screen(query, UNAVAILABLE_TEXT, _menu_markup())
+        return
+    in_cat = [p for p in items if (p.categoria or "Outros") == category]
+    sub = next(
+        ((p.subcategoria or "").strip() for p in in_cat
+         if _cat_ref((p.subcategoria or "").strip()) == sub_ref),
+        None,
+    )
+    if sub is None and sub_ref == _cat_ref(""):
+        sub = ""
+    if sub is None:
+        await edit_screen(query, UNAVAILABLE_TEXT, _menu_markup())
+        return
+    await _show_numbered(
+        query, db,
+        title=f"<b>{html.escape((sub or category).upper())}</b>",
+        products=[p for p in in_cat if (p.subcategoria or "").strip() == sub],
+        page=int(page_raw) if page_raw.isdigit() else 0,
+        page_callback=f"kp:isub:{cat_ref}:{sub_ref}",
+        back_callback=f"kp:icat:{cat_ref}:0",
     )
 
 
@@ -480,6 +691,23 @@ async def cb_product(
         buttons = [
             [InlineKeyboardButton(text="Informar token", callback_data="kp:dest:token")]
         ]
+    elif product.tipo in PRESENTE_TIPOS:
+        # Presente igual FFD Shop: selecionou, já pede o ID do cliente.
+        await state.set_state(ProdutoFlow.waiting_destino)
+        await state.update_data(tipo_destino="id")
+        await edit_screen(
+            query,
+            f"<b>{html.escape(product.nome.upper())}</b> selecionado.\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"Valor: <b>R$ {_brl(cents)}</b> · Seu saldo: <b>R$ {_brl(balance)}</b>\n\n"
+            "Envie o <b>ID do cliente</b> que vai receber o presente.\n"
+            "Somente números, em uma única mensagem.",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Usar token", callback_data="kp:dest:token")],
+                [InlineKeyboardButton(text="Cancelar", callback_data="kp:presentes")],
+            ]),
+        )
+        return
     else:
         destino_text = ("Entrega por <b>ID</b> (só números, mais simples) ou "
             "por <b>token</b> da conta. Você escolhe na próxima tela e "
@@ -551,6 +779,7 @@ async def _show_confirmation(
     db: Database,
     kasane_produtos: KasaneProductsApi,
     destino: str,
+    kasane_etapas=None,
 ) -> None:
     data = await state.get_data()
     tipo_destino = str(data.get("tipo_destino") or "")
@@ -573,28 +802,70 @@ async def _show_confirmation(
         )
         return
     balance = await db.get_balance_cents(message.from_user.id)
+    # Presente por ID: confere nick/região na info própria antes de
+    # reservar saldo (igual FFD Shop). Nada no escuro.
+    nick = regiao = None
+    if product.tipo in PRESENTE_TIPOS and tipo_destino == "id":
+        await message.answer("Processando ID e coletando informações. Aguarde...")
+        info_fn = getattr(kasane_etapas, "info", None)
+        info = await info_fn(destino) if info_fn else None
+        if info is not None and not info.encontrado and not info.indisponivel:
+            await state.set_state(ProdutoFlow.waiting_destino)
+            await message.answer(
+                "<b>ID não encontrado.</b>\n"
+                "Confira o ID e envie de novo, ou cancele.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Cancelar", callback_data="kp:presentes")]
+                ]),
+            )
+            return
+        if info is not None and info.encontrado:
+            nick, regiao = info.nick, info.regiao
     await state.set_state(ProdutoFlow.confirming)
     await state.update_data(
         destino=destino,
         preco_centavos=cents,
         order_id=None,
+        nick=nick or "",
+        regiao=regiao or "",
     )
     destino_label = "ID" if tipo_destino == "id" else "Token"
     destino_txt = html.escape(mask_destino(destino, tipo_destino))
     buttons = [
+        [InlineKeyboardButton(text="Confirmar", callback_data="kp:confirm"),
+         InlineKeyboardButton(text="Cancelar", callback_data="kp:presentes")]
+    ] if product.tipo in PRESENTE_TIPOS else [
         [InlineKeyboardButton(text="Confirmar compra", callback_data="kp:confirm")]
     ]
     if balance < cents:
         buttons.append(
             [InlineKeyboardButton(text="Adicionar saldo (PIX)", callback_data="shop:balance")]
         )
-    buttons.append([InlineKeyboardButton(text="Cancelar", callback_data="kp:menu")])
+    if product.tipo not in PRESENTE_TIPOS:
+        buttons.append([InlineKeyboardButton(text="Cancelar", callback_data="kp:menu")])
     saldo_line = f"Seu saldo: <b>R$ {_brl(balance)}</b>"
     if balance < cents:
         saldo_line += (
             f"\n<b>Saldo insuficiente.</b> Faltam "
             f"<b>R$ {_brl(cents - balance)}</b> — adicione saldo para concluir."
         )
+    if product.tipo in PRESENTE_TIPOS:
+        jogador = f"Jogador: <b>{html.escape(nick)}</b>\n" if nick else ""
+        regiao_line = f"Região: <b>{html.escape(regiao)}</b>\n" if regiao else ""
+        await message.answer(
+            f"<b>{html.escape(product.nome.upper())}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"{jogador}"
+            f"{destino_label}: <code>{destino_txt}</code>\n"
+            f"{regiao_line}"
+            f"Valor: <b>R$ {_brl(cents)}</b>\n"
+            f"{saldo_line}\n\n"
+            "Confirmar ou cancelar? Ao confirmar, o valor fica "
+            "<b>reservado</b> do seu saldo e só é debitado de vez no "
+            "sucesso do envio; se não entregar, é estornado.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        )
+        return
     await message.answer(
         "<b>CONFIRMAR COMPRA</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -614,6 +885,7 @@ async def destino_receive(
     state: FSMContext,
     db: Database,
     kasane_produtos: KasaneProductsApi,
+    kasane_etapas=None,
 ) -> None:
     data = await state.get_data()
     tipo_destino = str(data.get("tipo_destino") or "")
@@ -640,7 +912,7 @@ async def destino_receive(
     else:
         await state.clear()
         return
-    await _show_confirmation(message, state, db, kasane_produtos, destino)
+    await _show_confirmation(message, state, db, kasane_produtos, destino, kasane_etapas)
 
 
 @router.callback_query(F.data == "kp:confirm")
@@ -745,6 +1017,8 @@ async def cb_confirm(
             "quantidade": product.quantidade,
             "categoria": product.categoria,
             "tipo_destino": tipo_destino,
+            "nick": str(data.get("nick") or ""),
+            "regiao": str(data.get("regiao") or ""),
             "destino_mascarado": mask_destino(destino, tipo_destino),
             # Interno (dono): custo esperado p/ a kasane travar divergência.
             "custo_centavos": product.custo_centavos,
@@ -782,8 +1056,30 @@ async def cb_confirm(
             )
             return
 
-        await state.update_data(order_id=order_id, destino="")
         order = await db.get_order(order_id)
+        if product.tipo in PRESENTE_TIPOS:
+            # Reserva feita (débito idempotente): pergunta da mensagem
+            # do presente ANTES de enviar, igual FFD Shop.
+            await state.set_state(ProdutoFlow.waiting_msg_choice)
+            await state.update_data(
+                order_id=order_id, destino=destino, tipo_destino=tipo_destino,
+                produto_nome=product.nome,
+            )
+            await _ack(query, "Saldo reservado.")
+            await edit_screen(
+                query,
+                f"<b>R$ {_brl(cents)} reservados</b> do seu saldo.\n"
+                f"Antes: R$ {_brl(balance)} -> Reservado: R$ {_brl(balance - cents)}\n"
+                "O valor só é debitado de vez no sucesso do envio; "
+                "se não entregar, é estornado.\n\n"
+                "Gostaria de <b>customizar a mensagem</b> do presente?",
+                InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Sim", callback_data="kp:msg:sim"),
+                    InlineKeyboardButton(text="Não", callback_data="kp:msg:nao"),
+                ]]),
+            )
+            return
+        await state.update_data(order_id=order_id, destino="")
         await _ack(query, "Processando compra...")
         await edit_screen(
             query,
@@ -795,18 +1091,18 @@ async def cb_confirm(
             "Não compre de novo enquanto processa.",
             back_home(),
         )
+    _launch_execution(db, kasane_produtos, bot, config, order, destino, tipo_destino)
 
-    # Execução fora da trava e sem segurar o update: polling pode demorar.
+
+def _launch_execution(db, api, bot, config, order, destino, tipo_destino, mensagem=""):
+    order_id = int(order["id"])
+
     async def _run() -> None:
         try:
             await executar_compra(
-                db=db,
-                api=kasane_produtos,
-                bot=bot,
-                config=config,
-                order=order,
-                destino=destino,
-                tipo_destino=tipo_destino,
+                db=db, api=api, bot=bot, config=config, order=order,
+                destino=destino, tipo_destino=tipo_destino,
+                mensagem_presente=mensagem,
             )
         except Exception:  # noqa: BLE001
             logger.exception("Falha inesperada na compra de produto %s", order_id)
@@ -816,3 +1112,51 @@ async def cb_confirm(
                 pass
 
     asyncio.create_task(_run(), name=f"kasane-produto-{order_id}")
+
+
+async def _enviar_presente(query_or_message, state, db, kasane_produtos, bot, config, mensagem):
+    data = await state.get_data()
+    order_id = data.get("order_id")
+    destino = str(data.get("destino") or "")
+    tipo_destino = str(data.get("tipo_destino") or "id")
+    nome = str(data.get("produto_nome") or "Presente")
+    nick = str(data.get("nick") or "")
+    await state.clear()
+    if not order_id or not destino:
+        return
+    order = await db.get_order(int(order_id))
+    if not order or order["status"] != "sending":
+        return
+    texto = (
+        f"Iniciando envio de 1x <b>{html.escape(nome.upper())}</b>"
+        + (f" para <b>{html.escape(nick)}</b>" if nick else "")
+        + f" (ID <code>{html.escape(destino if tipo_destino == 'id' else 'token')}</code>)."
+    )
+    if isinstance(query_or_message, CallbackQuery):
+        await edit_screen(query_or_message, texto, back_home())
+    else:
+        await query_or_message.answer(texto, reply_markup=back_home())
+    _launch_execution(db, kasane_produtos, bot, config, order, destino, tipo_destino, mensagem)
+
+
+@router.callback_query(F.data.in_({"kp:msg:sim", "kp:msg:nao"}))
+async def cb_msg_choice(query, state, db, kasane_produtos, bot, config):
+    await _ack(query)
+    if query.data == "kp:msg:sim":
+        await state.set_state(ProdutoFlow.waiting_msg_text)
+        await edit_screen(
+            query,
+            "Envie a <b>mensagem do presente</b> (até 100 caracteres).",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Usar mensagem padrão", callback_data="kp:msg:nao")]
+            ]),
+        )
+        return
+    await _enviar_presente(query, state, db, kasane_produtos, bot, config, "")
+
+
+@router.message(ProdutoFlow.waiting_msg_text, F.chat.type == "private", F.text.regexp(r"^(?!/).+"))
+async def msg_text_receive(message, state, db, kasane_produtos, bot, config):
+    mensagem = (message.text or "").strip()[:100]
+    await message.answer("Mensagem personalizada registrada.")
+    await _enviar_presente(message, state, db, kasane_produtos, bot, config, mensagem)

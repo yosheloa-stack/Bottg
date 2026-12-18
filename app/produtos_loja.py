@@ -211,6 +211,7 @@ async def executar_compra(
     order: dict,
     destino: str,
     tipo_destino: str,
+    mensagem_presente: str = "",
     max_attempts: int = 90,
     poll_delay: float = 10.0,
     sleep=asyncio.sleep,
@@ -267,6 +268,7 @@ async def executar_compra(
                 tipo_destino=tipo_destino,
                 chave_idempotencia=chave_idempotencia,
                 custo_esperado_centavos=int(meta.get("custo_centavos") or 0),
+                mensagem_presente=mensagem_presente,
             )
         except KasaneNetworkError as exc:
             last_detail = f"rede: {exc}"
@@ -301,11 +303,21 @@ async def executar_compra(
                     ensure_ascii=False,
                 )[:1000],
             )
-            lines = [
-                "<b>COMPRA CONCLUÍDA</b>",
-                "━━━━━━━━━━━━━━━━━━━━",
-                f"Produto: <b>{html.escape(str(payload.get('produto_nome') or nome))}</b>",
-            ]
+            presente = str(meta.get("tipo") or "") in {"passe", "ninja", "item", "pacote"}
+            if presente:
+                lines = [
+                    f"<b>1x {html.escape(str(payload.get('produto_nome') or nome).upper())} "
+                    "entregue com sucesso!</b>",
+                    "━━━━━━━━━━━━━━━━━━━━",
+                ]
+                if meta.get("nick"):
+                    lines.append(f"Jogador: <b>{html.escape(str(meta['nick']))}</b>")
+            else:
+                lines = [
+                    "<b>COMPRA CONCLUÍDA</b>",
+                    "━━━━━━━━━━━━━━━━━━━━",
+                    f"Produto: <b>{html.escape(str(payload.get('produto_nome') or nome))}</b>",
+                ]
             if destino_txt:
                 label = "ID" if tipo_destino == "id" else "Token"
                 lines.append(f"{label}: <code>{destino_txt}</code>")
@@ -313,12 +325,15 @@ async def executar_compra(
                 lines.append(f"Conta: <code>{html.escape(str(payload['id']))}</code>")
             if codigo:
                 lines.append(f"Código de entrega: <code>{html.escape(codigo)}</code>")
+            if presente and meta.get("regiao"):
+                lines.append(f"Região: <b>{html.escape(str(meta['regiao']))}</b>")
             lines += [
                 f"Valor: <b>R$ {format_price(amount)}</b>",
                 f"Saldo atual: <b>R$ {_brl(balance_cents)}</b>",
                 f"Pedido: <code>#{order_id}</code>",
                 "",
-                "Obrigado pela compra! ",
+                "Agora é só <b>coletar no correio</b> do jogo!"
+                if presente else "Obrigado pela compra! ",
             ]
             await _send(bot, user_id, "\n".join(lines), back_home())
             try:

@@ -194,6 +194,7 @@ class KasaneProductsApi:
         tipo_destino: str,
         chave_idempotencia: str,
         custo_esperado_centavos: int,
+        mensagem_presente: str = "",
     ) -> tuple[int, dict[str, Any]]:
         """Uma tentativa de execução. Retorna (http_status, payload).
 
@@ -212,6 +213,9 @@ class KasaneProductsApi:
             "chave_idempotencia": chave_idempotencia,
             "custo_esperado_centavos": int(custo_esperado_centavos),
         }
+        if mensagem_presente:
+            # Mensagem customizada do presente (FFD Shop Sim/Não).
+            body["mensagem_presente"] = str(mensagem_presente)[:100]
         try:
             timeout = aiohttp.ClientTimeout(total=EXECUTE_TIMEOUT_SECONDS)
             async with aiohttp.ClientSession(timeout=timeout) as session:

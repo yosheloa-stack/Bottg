@@ -246,4 +246,4 @@ def test_menu_passe_presentes_loja_kasane():
     assert "shop:more" not in callbacks
     old = [b.callback_data for row in more_menu().inline_keyboard for b in row]
     assert not any(cb.startswith("xs:") for cb in old)
-    assert "kp:menu" in old
+    assert "kp:presentes" in old
