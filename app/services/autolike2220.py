@@ -393,19 +393,9 @@ def _fmt(valor: int | None) -> str:
 
 def _linhas_numeros(resultado: Resultado2220) -> list[str]:
     linhas = []
-    if resultado.nick:
-        linhas.append(f"Nick: <b>{html.escape(str(resultado.nick))}</b>")
     linhas.append(f"ID: <code>{html.escape(str(resultado.game_id))}</code>")
     if resultado.antes is not None:
         linhas.append(f"Likes antes: <b>{_fmt(resultado.antes)}</b>")
-    if resultado.reserva_entrou is not None:
-        linhas.append(
-            f"Primeira etapa: <b>+{_fmt(resultado.reserva_entrou)}</b>"
-        )
-    if resultado.scarpe_entrou is not None:
-        linhas.append(
-            f"Segunda etapa: <b>+{_fmt(resultado.scarpe_entrou)}</b>"
-        )
     if resultado.total is not None:
         linhas.append(f"Total de hoje: <b>+{_fmt(resultado.total)}</b>")
     if resultado.depois is not None:
@@ -430,22 +420,45 @@ def texto_aviso_cliente(resultado: Resultado2220) -> str:
         return "\n".join(linhas)
 
     if resultado.status == STATUS_ENTREGUE:
-        return monta(
-            "AUTO LIKE 2220 — ENVIO DO DIA FEITO",
-            "Envio de hoje concluído. O próximo é amanhã às 13:01 "
-            "(horário de Brasília).",
+        from app.premium import emoji_premium as e
+        from app.premium import titulo_letras
+
+        nick = str(resultado.nick or "").strip()
+        nick_txt = f" · <b>{html.escape(nick)}</b>" if nick and nick.lower() != "jogador" else ""
+        total_hoje = resultado.total or 0
+        if resultado.antes is not None and resultado.depois is not None:
+            contador = (
+                f"{e('likes')} {_fmt(resultado.antes)} {e('enviar')} "
+                f"<b>{_fmt(resultado.depois)}</b> · {e('presente')} "
+                f"<b>+{_fmt(total_hoje)} hoje</b>"
+            )
+        else:
+            contador = f"{e('likes')} <b>+{_fmt(total_hoje)} likes hoje</b>"
+        dias_txt = (
+            f" · {e('historico')} <b>{resultado.dias_restantes} dias</b> restantes"
+            if resultado.dias_restantes is not None else ""
         )
+        return "\n".join([
+            f"{e('autolike')} <b>Auto Like ativo</b>{nick_txt}",
+            f"{e('presente')} <b>2.220/dia</b>{dias_txt}",
+            contador,
+            "",
+            "<blockquote expandable>"
+            f"{e('conta')} ID: <code>{html.escape(str(resultado.game_id))}</code>\n"
+            f"{e('historico')} Próximo envio automático amanhã às 13:01"
+            "</blockquote>",
+            titulo_letras("AURORA"),
+        ])
     if resultado.status == STATUS_PARCIAL:
         return monta(
             "AUTO LIKE 2220 — ENVIO DO DIA PARCIAL",
-            "A segunda etapa entregou menos que os 2.000 de hoje. "
+            "O envio de hoje entregou menos que os 2.220 likes. "
             "O dia foi descontado pela entrega confirmada acima.",
         )
     if resultado.status == STATUS_GATE_FALHOU:
         return monta(
             "AUTO LIKE 2220 — ENVIO DE HOJE NÃO COMPLETOU",
-            "A primeira etapa não fechou os 220 likes de hoje, então a "
-            "segunda etapa não foi enviada.",
+            "O envio de hoje não completou os 2.220 likes.",
             "Seu dia <b>não foi descontado</b>. A próxima tentativa é "
             "amanhã às 13:01 (horário de Brasília).",
         )
@@ -465,7 +478,7 @@ def texto_aviso_cliente(resultado: Resultado2220) -> str:
     # falha / nao_configurado / qualquer outro: genérico, sem detalhe interno.
     if resultado.reserva_entrou:
         detalhe = (
-            "A primeira etapa entrou, mas a segunda não foi entregue hoje. "
+            "O envio de hoje não foi entregue por completo. "
             "Nossa equipe já foi avisada."
         )
     else:

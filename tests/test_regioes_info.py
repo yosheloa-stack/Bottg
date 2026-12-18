@@ -89,18 +89,17 @@ def test_comprovante_ativacao_completo_e_sem_inventar():
         likes_before=1234,
     )
     for trecho in (
-        "2220 LIKE", "Joker", "639569352", "LEVEL 55", "SAC",
-        "TOTAL DAYS 8", "BEFORE LIKES 1.234",
+        "2.220 likes/dia", "Joker", "639569352", "Nível: <b>55</b>", "SAC",
+        "<b>8 dias</b> restantes", "Likes agora: <b>1.234</b>",
     ):
         assert trecho in texto
     sem_info = activation_text(
         plan="220 LIKE", uid="639569352", region="BR", days=7,
         per_send="220 likes",
     )
-    assert "NAME" not in sem_info
-    assert "LEVEL" not in sem_info
-    assert "BEFORE LIKES" not in sem_info
-    assert "TOTAL DAYS 7" in sem_info
+    assert "Nível" not in sem_info
+    assert "Likes agora" not in sem_info
+    assert "<b>7 dias</b> restantes" in sem_info
 
 
 def test_info_via_kasane_e_regiao_nas_etapas():

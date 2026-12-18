@@ -1159,8 +1159,6 @@ def autolike_failure_text(
         f"<b>{html.escape(plan_label)}: envio de hoje não realizado</b>",
         "━━━━━━━━━━━━━━━━━━━━",
     ]
-    if nickname:
-        lines.append(f"Nick: <b>{html.escape(str(nickname))}</b>")
     lines.append(f"ID: <code>{html.escape(str(game_id))}</code>")
     lines.append("")
     lines.append(

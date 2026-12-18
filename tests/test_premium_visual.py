@@ -10,17 +10,16 @@ def test_like_grupo_layout_premium():
         uid="12345678", region="BR", sent=220, before=100, after=320,
         done=1, total=1, elapsed=3.2))
     assert "<tg-emoji" in t
-    assert "━" in t and t.count("━") >= 18  # divisória com ícone no meio
-    # coração nos likes, usuário no ID/nome, relógio no tempo
-    assert "❤️" in t and "🪪" in t and "⏰" in t
+    assert "Like enviado" in t and "━" not in t  # Modelo 3 sem traço
+    assert "❤️" in t and "🪪" in t and "<blockquote expandable>" in t
 
 
 def test_cadastro_id_premium():
     t = decorar_texto(activation_text(
         plan="220 LIKE", uid="12345678", region="BR", days=30,
         per_send="220", nickname="Yosh", level=40, likes_before=100))
-    assert "<tg-emoji" in t and "AUTOLIKE REGISTERED" in t
-    assert "TOTAL DAYS" in t
+    assert "<tg-emoji" in t and "Auto Like ativo" in t  # Modelo 3
+    assert "<b>30 dias</b> restantes" in t
 
 
 def test_menu_welcome_icones_por_funcao():

@@ -155,6 +155,26 @@ async def cmd_emojis(message: Message, bot: Bot, config: Config, db: Database) -
 
 
 # ------------------------------------------------- layout Auto Like 220/500
+# Modelo 3 Minimalista (Yosh escolheu no /previewlike 18/12): sucesso enxuto,
+# emoji Premium colorido igual função, blockquote expandable, assinatura em
+# letras. Cliente vê só total medido — sem etapa, sem nome de fornecedor.
+def _nick_real(nickname) -> str:
+    nick = str(nickname or "").strip()
+    return "" if nick.lower() in {"", "jogador"} else nick
+
+
+def _linha_contador(before, after, sent: int, *, hoje: bool) -> str:
+    from app.premium import emoji_premium as e
+
+    sufixo = " hoje" if hoje else ""
+    if before is not None and after is not None:
+        return (
+            f"{e('likes')} {_fmt(before)} {e('enviar')} <b>{_fmt(after)}</b> "
+            f"· {e('presente')} <b>+{_fmt(sent)}{sufixo}</b>"
+        )
+    return f"{e('likes')} <b>+{_fmt(sent)} likes{sufixo}</b>"
+
+
 def autolike_layout_text(
     *,
     plan: str = "220 LIKE",
@@ -171,40 +191,51 @@ def autolike_layout_text(
     accumulated: int | None = None,
     elapsed: float | None = None,
 ) -> str:
-    now = datetime.now(BRAZIL_TZ)
-    region = (region or "BR").upper()
-    flag = region_flag(region)
-    lines = [
-        LINE,
-        f"<b>{bold(title)}</b> ",
-        f"<b>{bold('FULL POWER DELIVERY')}</b> ",
-        f"{bold('PLAN')} <b>{bold(plan)}</b>",
-    ]
-    if client_label:
-        lines.append(f"{bold('CLIENTE')} {client_label}")
-    lines += [
-        f"{bold('NAME')} ㅤ<b>{html.escape(nickname or 'Jogador')}</b>",
-        f"{bold('ID')} <code>{html.escape(str(uid))}</code>",
-        f"{bold('SERVER')} {flag} {html.escape(region)}",
-        f"{bold('LIKES GIVEN')} <b>+{_fmt(sent)}</b>",
-    ]
-    if before is not None:
-        lines.append(f"{bold('BEFORE LIKES')} {_fmt(before)}")
-    if after is not None:
-        lines.append(f"{bold('CURRENT LIKES')} {_fmt(after)}")
-    if accumulated is not None:
-        lines.append(f"{bold('TOTAL SENT')} +{_fmt(accumulated)}")
-    count = f" ({done}/{total})" if total > 1 else ""
-    lines.append(f"{bold('PROGRESS')} {progress_bar(done, total)}{count}")
-    if before:
-        lines.append(f"{bold('GROWTH')} +{sent * 100 / before:.2f}%")
-    if elapsed is not None:
-        lines.append(f"{bold('SPEED')} {elapsed:.2f}s")
-    lines.append(
-        f"{bold('TIME (BR)')} {now.strftime('%d/%m/%Y')} • {now.strftime('%H:%M')}"
+    from app.premium import emoji_premium as e
+    from app.premium import titulo_letras
+
+    nick = _nick_real(nickname)
+    nick_txt = f" · <b>{html.escape(nick)}</b>" if nick else ""
+    eh_like = (title or "").strip().upper().startswith("LIKE SEND")
+    restantes = max(0, int(total) - int(done)) if total else 0
+    if eh_like:
+        linhas = [
+            f"{e('likes')} <b>Like enviado</b>{nick_txt}",
+            _linha_contador(before, after, sent, hoje=False),
+            "",
+            "<blockquote expandable>"
+            f"{e('conta')} ID: <code>{html.escape(str(uid))}</code>\n"
+            f"{e('verificar')} Entrega conferida antes e depois\n"
+            f"{e('autolike')} Quer todo dia? Ativa o Auto Like no bot"
+            "</blockquote>",
+            titulo_letras("AURORA"),
+        ]
+        return "\n".join(linhas)
+    plano_num = re.search(r"[\d.]+", str(plan or ""))
+    por_dia = plano_num.group(0) if plano_num else _fmt(sent)
+    dias_txt = (
+        f" · {e('historico')} <b>{restantes} dias</b> restantes"
+        if total and total > 1 else ""
     )
-    lines.append(LINE)
-    return "\n".join(lines)
+    proximo = (
+        f"{e('historico')} Próximo envio automático amanhã"
+        if restantes > 0 else f"{e('historico')} Plano concluído"
+    )
+    extra = ""
+    if accumulated is not None:
+        extra = f"\n{e('presente')} Total acumulado: <b>+{_fmt(accumulated)}</b>"
+    linhas = [
+        f"{e('autolike')} <b>Auto Like ativo</b>{nick_txt}",
+        f"{e('presente')} <b>{por_dia}/dia</b>{dias_txt}",
+        _linha_contador(before, after, sent, hoje=True),
+        "",
+        "<blockquote expandable>"
+        f"{e('conta')} ID: <code>{html.escape(str(uid))}</code>\n"
+        f"{proximo}{extra}"
+        "</blockquote>",
+        titulo_letras("AURORA"),
+    ]
+    return "\n".join(linhas)
 
 
 # Compatibilidade com o nome antigo.
@@ -218,7 +249,7 @@ async def announce_autolike_layout(
     if not target:
         return
     chat_id, thread_id = target
-    text = autolike_layout_text(client_label=await _user_label(db, user_id), **fields)
+    text = autolike_layout_text(**fields)
     kwargs = {"reply_markup": await _acquire_markup(bot)}
     if thread_id is not None:
         kwargs["message_thread_id"] = thread_id
@@ -242,45 +273,43 @@ def activation_text(
     level: int | None = None,
     likes_before: int | None = None,
 ) -> str:
-    """Comprovante de cadastro: nick/nível/likes só quando a verificação
-    de ID retornou — campo ausente é omitido, nunca inventado."""
+    """Cadastro Auto Like no Modelo 3: nick/nível/likes só quando a
+    verificação de ID retornou — campo ausente é omitido, nunca inventado."""
     from app.database.db import next_autolike_send_epoch
+    from app.premium import emoji_premium as e
+    from app.premium import titulo_letras
 
-    now = datetime.now(BRAZIL_TZ)
     region = (region or "BR").upper()
     nxt = datetime.fromtimestamp(
         int(next_send_ts or next_autolike_send_epoch()), BRAZIL_TZ
     )
-    lines = [
-        LINE,
-        f"<b>{bold('AUTOLIKE REGISTERED')}</b> ",
-        f"<b>{bold('PLAN ACTIVATED')}</b> ",
-        f"{bold('PLAN')} <b>{bold(plan)}</b>",
-    ]
-    if nickname:
-        lines.append(
-            f"{bold('NAME')} ㅤ<b>{html.escape(str(nickname))}</b>"
-        )
-    lines.append(f"{bold('ID')} <code>{html.escape(str(uid))}</code>")
+    nick = _nick_real(nickname)
+    nick_txt = f" · <b>{html.escape(nick)}</b>" if nick else ""
+    detalhes = [f"{e('conta')} ID: <code>{html.escape(str(uid))}</code>"]
     if level is not None:
-        lines.append(f"{bold('LEVEL')} {int(level)}")
-    lines += [
-        f"{bold('SERVER')} {region_flag(region)} {html.escape(region)}",
-        f"{bold('TOTAL DAYS')} {int(days)}",
-        f"{bold('PER SEND')} {html.escape(per_send)}",
-        f"{bold('FREQUENCY')} 1x/dia",
-        f"{bold('PROGRESS')} {progress_bar(0, max(1, int(days)))} (0/{int(days)})",
-    ]
+        detalhes.append(f"{e('verificar')} Nível: <b>{int(level)}</b>")
+    detalhes.append(
+        f"{e('globo')} Região: <b>{html.escape(region)}</b>"
+    )
     if likes_before is not None:
-        lines.append(f"{bold('BEFORE LIKES')} {_fmt(int(likes_before))}")
-    lines += [
-        f"{bold('FIRST SEND')} {nxt.strftime('%d/%m/%Y')} • {nxt.strftime('%H:%M')}",
-        f"{bold('TIME (BR)')} {now.strftime('%d/%m/%Y')} • {now.strftime('%H:%M')}",
+        detalhes.append(
+            f"{e('likes')} Likes agora: <b>{_fmt(int(likes_before))}</b>"
+        )
+    detalhes.append(
+        f"{e('historico')} Primeiro envio: "
+        f"<b>{nxt.strftime('%d/%m/%Y')} • {nxt.strftime('%H:%M')}</b>"
+    )
+    linhas = [
+        f"{e('autolike')} <b>Auto Like ativo</b>{nick_txt}",
+        f"{e('presente')} <b>{html.escape(str(per_send))}/dia</b> "
+        f"· {e('historico')} <b>{int(days)} dias</b> restantes",
+        "",
+        "<blockquote expandable>" + "\n".join(detalhes) + "</blockquote>",
+        titulo_letras("AURORA"),
     ]
     if footer:
-        lines += ["", footer]
-    lines.append(LINE)
-    return "\n".join(lines)
+        linhas += ["", footer]
+    return "\n".join(linhas)
 
 
 # ------------------------------------------------------------ relatório diário

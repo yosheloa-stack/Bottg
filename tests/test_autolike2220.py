@@ -404,12 +404,11 @@ def test_texto_aviso_sucesso_com_numeros_sem_provedor():
     resultado, _tentativa = roda(cenario)
     texto = texto_aviso_cliente(resultado)
     assert "JogadorX" in texto
-    assert "Likes antes: <b>1.000</b>" in texto
-    assert "Primeira etapa: <b>+220</b>" in texto
-    assert "Segunda etapa: <b>+2.000</b>" in texto
-    assert "Total de hoje: <b>+2.220</b>" in texto
-    assert "Likes depois: <b>3.220</b>" in texto
-    assert "Dias restantes: <b>27</b>" in texto
+    assert "Auto Like ativo" in texto  # Modelo 3
+    assert "1.000" in texto and "<b>3.220</b>" in texto
+    assert "<b>+2.220 hoje</b>" in texto
+    assert "<b>27 dias</b> restantes" in texto
+    assert "etapa" not in texto.lower()  # cliente só total, sem etapa
     for proibido in ("Reserva", "Scarpe", "Userbot", "FFD", "kasane", "Hublike", "Like System"):
         assert proibido not in texto
     assert cenario.cliente == [texto]

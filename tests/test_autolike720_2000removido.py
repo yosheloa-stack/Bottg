@@ -147,9 +147,9 @@ def test_720_scarpe500_uma_vez_depois_ffl220_serial_total_medido():
     assert tentativa["total_entrou"] == 720
     assert cenario.dono == []
     texto = cenario.cliente[0]
-    assert "Primeira etapa: <b>+500</b>" in texto
-    assert "Segunda etapa: <b>+220</b>" in texto
-    assert "Total de hoje: <b>+720</b>" in texto
+    assert "Auto Like ativo" in texto  # Modelo 3
+    assert "<b>+720 hoje</b>" in texto
+    assert "etapa" not in texto.lower()
     for proibido in ("Scarpe", "FreeFireLikes", "kasane", "Userbot", "FFD"):
         assert proibido not in texto
 
@@ -191,7 +191,9 @@ def test_720_ffl_falha_provada_sem_descontar_e_alerta():
     assert resultado.scarpe_entrou == 500
     assert resultado.dia_descontado is False
     assert len(cenario.dono) == 1
-    assert "primeira etapa entrou" in cenario.cliente[0].lower()
+    assert "não foi entregue por completo" in cenario.cliente[0]
+    assert "etapa" not in cenario.cliente[0].lower()
+    assert "Nick:" not in cenario.cliente[0]
 
 
 def test_720_incerto_scarpe_nao_chama_ffl_analise_sem_retry():
