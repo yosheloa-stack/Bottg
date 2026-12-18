@@ -1,8 +1,11 @@
 """Ativação do Auto-Like Premium após confirmação do PIX."""
 from __future__ import annotations
 
+import asyncio
 import html
+import inspect
 import logging
+from decimal import Decimal, ROUND_HALF_UP
 
 from aiogram import Bot, F, Router
 from aiogram.types import (
@@ -39,6 +42,22 @@ def _valid_uid(uid: str) -> bool:
 # Verificação de ID (info própria via kasane) aguardando confirmação:
 # order_id -> InfoResult. Restart perde o cache e a ativação reconsulta.
 _INFO_PENDENTE: dict[int, InfoResult] = {}
+
+# Serializa claim+conferência+criação da ativação: toque duplo e dois
+# usuários ativando o mesmo ID+plano não passam um pelo outro.
+_ATIVACAO_LOCK = asyncio.Lock()
+
+
+def _aceita_kwarg(fn, nome: str) -> bool:
+    """Decide via inspect ANTES de chamar; except TypeError re-disparava
+    envio já despachado quando o erro vinha de dentro da chamada."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return nome in params or any(
+        p.kind == p.VAR_KEYWORD for p in params.values()
+    )
 
 # Regiões declaradas manualmente quando a verificação está fora do ar
 # (todas menos Rússia e Índia, ordem do Yosh 17/12).
@@ -328,14 +347,38 @@ async def receive_paid_autolike_uid(
         return
 
     if product.delivery == "ffhub_like_once":
-        await db.update_order_status(order["id"], "paid")
+        # Claim atômico awaiting_id -> sending: ID reenviado/toque duplo
+        # não dispara segundo envio do mesmo pedido pago.
+        if not await db.transition_order_status(
+            int(order["id"]), "awaiting_id", "sending"
+        ):
+            return
         sending = await message.reply("Enviando seus likes...")
-        try:
-            result = await kasane500_api.send_paid_likes(
-                uid, region=regiao_avulso
+        # Chave determinística por pedido: retry/crash cai na mesma
+        # chave e a kasane deduplica. Kwargs via inspect, sem fallback
+        # por TypeError (re-disparava envio já despachado).
+        _kwargs500 = {}
+        if _aceita_kwarg(kasane500_api.send_paid_likes, "region"):
+            _kwargs500["region"] = regiao_avulso
+        if _aceita_kwarg(kasane500_api.send_paid_likes, "chave_idempotencia"):
+            _kwargs500["chave_idempotencia"] = (
+                f"bottg500-avulso:{int(order['id'])}"
             )
-        except TypeError:
-            result = await kasane500_api.send_paid_likes(uid)
+        try:
+            result = await kasane500_api.send_paid_likes(uid, **_kwargs500)
+        except Exception:  # noqa: BLE001 - pode ter despachado: análise
+            logger.exception(
+                "Avulso 500 exceção pedido=%s", order["id"]
+            )
+            await db.update_order_status(int(order["id"]), "review")
+            await sending.edit_text(
+                "<b>Pedido em análise</b>\n"
+                f"ID: <code>{uid}</code>\n\n"
+                "Não deu pra confirmar o envio agora. Nossa equipe vai "
+                "verificar e retornar o mais rápido possível.",
+                reply_markup=back_home(),
+            )
+            return
 
         if not result.ok:
             try:
@@ -352,8 +395,36 @@ async def receive_paid_autolike_uid(
         before = parsed_like["before"]
         after = parsed_like["after"]
         delta = measured_delta(before, after)
-        sent_display = delta if delta is not None else "—"
-        nick = parsed_like["nickname"]
+
+        if delta is None:
+            # Ok sem contador medido não prova entrega: análise, sem
+            # marcar entregue e sem estorno cego.
+            await db.update_order_status(
+                int(order["id"]), "review", str(data)
+            )
+            await sending.edit_text(
+                "<b>Pedido em análise</b>\n"
+                f"ID: <code>{uid}</code>\n\n"
+                "Não deu pra confirmar o envio agora. Nossa equipe vai "
+                "verificar e retornar o mais rápido possível.",
+                reply_markup=back_home(),
+            )
+            return
+
+        if delta <= 0:
+            # Delta medido 0: nada entrou, estorno integral ao saldo
+            # (credit_wallet é idempotente por pedido).
+            fresh = await db.get_order(int(order["id"])) or order
+            await api_orders.refund_to_wallet(
+                fresh, f"avulso500 delta0 pedido={order['id']}"
+            )
+            await sending.edit_text(
+                "<b>Nenhum like foi entregue</b>\n"
+                f"ID: <code>{uid}</code>\n\n"
+                "O valor do pedido foi devolvido ao seu saldo no bot.",
+                reply_markup=back_home(),
+            )
+            return
 
         await db.update_order_status(order["id"], "delivered", str(data))
         await db.decrement_stock(order["product_code"])
@@ -361,14 +432,39 @@ async def receive_paid_autolike_uid(
         receipt_lines = [
             "<b>LIKE2 ENVIADO</b>",
             "━━━━━━━━━━━━━━━━━━━━",
-            f"Jogador: <b>{html.escape(str(nick))}</b>",
             f"ID: <code>{uid}</code>",
         ]
         if before is not None:
             receipt_lines.append(f"Likes antes: <b>{before}</b>")
-        receipt_lines.append(f"Enviados: <b>+{sent_display}</b>")
+        receipt_lines.append(f"Enviados: <b>+{delta}</b>")
         if after is not None:
             receipt_lines.append(f"Likes depois: <b>{after}</b>")
+        if delta < 500:
+            # Parcial medido: estorna a parte que faltou dos 500,
+            # proporcional ao valor pago (uma vez, por pedido).
+            amount_cents = int(
+                (Decimal(str(order.get("amount") or 0)) * 100).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
+            refund_cents = int(
+                (
+                    Decimal(amount_cents) * (500 - delta) / Decimal(500)
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            )
+            if refund_cents > 0:
+                await db.credit_wallet(
+                    int(order["user_id"]),
+                    refund_cents,
+                    order_id=int(order["id"]),
+                    description=(
+                        f"Estorno parcial do pedido #{order['id']}"
+                    ),
+                )
+                receipt_lines.append(
+                    "Parte não entregue devolvida ao seu saldo: "
+                    f"<b>R$ {refund_cents / 100:.2f}</b>".replace(".", ",")
+                )
         receipt_lines += ["", "Pedido concluído com sucesso."]
         await sending.edit_text(
             "\n".join(receipt_lines),
@@ -424,6 +520,15 @@ async def _activate_autolike(
             reply_markup=back_home(),
         )
         return
+    # Claim atômico awaiting_id -> paid: toque duplo no Ativar só
+    # entra uma vez (o segundo encontra o pedido já reivindicado).
+    if not await db.transition_order_status(
+        int(order["id"]), "awaiting_id", "paid"
+    ):
+        await message.answer(
+            "Esse cadastro já foi concluído.", reply_markup=back_home()
+        )
+        return
     user_id = int(order["user_id"])
     product = config.products.get(order["product_code"])
     if not product:
@@ -456,6 +561,36 @@ async def _activate_autolike(
     # Auto Like 220 entrega via kasane freefirelikes220: ativação não
     # exige chave local; kasane nao_configurado na entrega vira
     # indisponível sem desconto + alerta (scheduler).
+
+    # Mesmo ID + mesmo plano ativo de OUTRO usuário: bloqueia (dois
+    # planos iguais no mesmo ID duplicariam envio/custo). Pedido volta
+    # pra awaiting_id pra o cliente enviar outro ID; nada é descontado.
+    fetch = getattr(db, "autolike_subscriptions_for", None)
+    if callable(fetch):
+        try:
+            rows = await fetch(game_id=str(uid), limit=50)
+        except Exception:  # noqa: BLE001
+            rows = []
+        for row in rows or []:
+            if (
+                str(row.get("provider") or "") == provider
+                and str(row.get("status") or "active") == "active"
+                and int(row.get("user_id") or 0) != user_id
+                and int(row.get("sends_done") or 0)
+                < int(row.get("days_total") or 0)
+            ):
+                await db.transition_order_status(
+                    int(order["id"]), "paid", "awaiting_id"
+                )
+                await message.answer(
+                    "<b>Este ID já tem esse plano ativo.</b>\n"
+                    f"ID: <code>{uid}</code>\n\n"
+                    "Nada foi ativado nem descontado: seu pedido "
+                    "continua guardado. Envie o ID de outra conta ou "
+                    "fale com o suporte.",
+                    reply_markup=back_home(),
+                )
+                return
 
     existing = await _existing_active_sub(db, user_id, uid, provider)
     merged = bool(existing and int(existing.get("order_id") or 0) != int(order["id"]))
@@ -518,9 +653,11 @@ async def _activate_autolike(
         return
 
     if sub_id:
-        try:
-            await db.set_autolike_region(subscription_id=int(sub_id), region=region)
-        except TypeError:
+        if _aceita_kwarg(db.set_autolike_region, "subscription_id"):
+            await db.set_autolike_region(
+                subscription_id=int(sub_id), region=region
+            )
+        else:
             await db.set_autolike_region(order_id=order["id"], region=region)
     await db.update_order_status(order["id"], "active")
     await db.decrement_stock(order["product_code"])
@@ -754,17 +891,20 @@ async def choose_autolike_region(
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:  # noqa: BLE001
         pass
-    await _activate_autolike(
-        callback.message,
-        db,
-        config,
-        autosystem_likes_api,
-        order,
-        uid,
-        region,
-        info=info,
-        sem_verificacao=manual,
-    )
+    # Lock + claim atômico dentro: toque duplo não ativa duas vezes e
+    # dois usuários não ativam o mesmo ID+plano ao mesmo tempo.
+    async with _ATIVACAO_LOCK:
+        await _activate_autolike(
+            callback.message,
+            db,
+            config,
+            autosystem_likes_api,
+            order,
+            uid,
+            region,
+            info=info,
+            sem_verificacao=manual,
+        )
 
 
 class Like2kFailure(Exception):

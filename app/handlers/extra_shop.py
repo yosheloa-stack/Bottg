@@ -672,23 +672,37 @@ async def cmd_refund(
     if not order:
         await message.reply("Pedido não encontrado.")
         return
-    if order["status"] in {"refunded", "delivered", "pending", "expired"}:
-        await message.reply(f"Pedido está como <b>{order['status']}</b>; nada foi feito.")
+    # Exige prova de pagamento/débito e bloqueia assinatura ativa /
+    # envio em andamento (não cancela assinatura no escuro).
+    block = await db.order_refund_block_reason(order)
+    if block:
+        await message.reply(
+            f"Pedido #{order['id']} (<b>{order['status']}</b>) não "
+            f"estornado: {block}. Nada foi feito."
+        )
         return
-    balance = await api_orders.refund_to_wallet(order, "estorno manual pelo dono")
+    balance, credited_cents, _credited = (
+        await api_orders.refund_to_wallet_detailed(
+            order, "estorno manual pelo dono"
+        )
+    )
+    credited = Decimal(credited_cents) / Decimal(100)
     try:
         await bot.send_message(
             int(order["user_id"]),
             "<b>Pedido estornado</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"Pedido: <code>#{order['id']}</code>\n"
-            f"R$ {format_price(Decimal(str(order['amount'])))} devolvidos ao seu saldo.\n"
+            f"R$ {format_price(credited)} devolvidos ao seu saldo.\n"
             f"Saldo atual: <b>R$ {format_price(balance)}</b>",
             reply_markup=back_home(),
         )
     except Exception:  # noqa: BLE001
         pass
-    await message.reply(f"Pedido #{order['id']} estornado ao saldo do cliente.")
+    await message.reply(
+        f"Pedido #{order['id']} estornado ao saldo do cliente "
+        f"(R$ {format_price(credited)})."
+    )
 
 
 @router.message(Command("concluir"))

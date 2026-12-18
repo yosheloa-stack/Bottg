@@ -68,7 +68,7 @@ KEYS: dict[str, tuple[str, str, str, bool]] = {
     "ffhub": ("FFHUB_API_KEY", "Chave FFHub (legado)", "Não é mais exigida: Auto Like 500 entrega via kasane ffhub500, com a chave lá. Só diagnóstico de pedidos antigos.", False),
     "autosystem": ("AUTOSYSTEM_API_KEY", "Chave Auto Like System (legado)", "Não é mais exigida: Auto Like 220 e /like entregam via kasane freefirelikes220, com a chave lá.", False),
     "passe": ("PASSE_API_KEY", "Chave Passe (legado)", "Não é mais exigida: Passe vende pela Loja de produtos kasane. Só pedidos antigos.", False),
-    "mp": ("MERCADOPAGO_ACCESS_TOKEN", "Token Pix (Mercado Pago)", "Access Token que gera os Pix e confirma pagamentos.", False),
+    "mp": ("MERCADOPAGO_ACCESS_TOKEN", "Token Pix (Mercado Pago)", "Access Token que gera os Pix e confirma pagamentos. Por segurança ele NÃO é salvo no banco/painel: defina MERCADOPAGO_ACCESS_TOKEN nas variáveis de ambiente do servidor e reinicie. Se existir valor antigo no banco, a variável do servidor vence.", False),
     "bottg": ("BOTTG_SERVICE_KEY", "Chave Loja de produtos", "Chave de serviço da kasane: Loja de produtos e Auto Like 220/500/720/2220. Sem ela, esses produtos ficam indisponíveis.", False),
     "ls_usuario": ("LS_USUARIO", "Usuário Like System (Scarpe)", "Usuário do painel Like System, da etapa Scarpe 500 do Auto Like 720. Preenchido junto com a senha, o Scarpe roda direto com essa conta; vazio, entrega via kasane. Envie - para limpar e voltar pra kasane.", False),
     "ls_senha": ("LS_SENHA", "Senha Like System (Scarpe)", "Senha do painel Like System, da etapa Scarpe 500 do Auto Like 720. Nunca aparece na tela nem no log, e sua mensagem é apagada. Envie - para limpar e voltar pra kasane.", False),
@@ -122,6 +122,13 @@ _ENV_ORIGEM = {
 
 
 def _origem_chave(config: Config, saved: dict, setting: str) -> str:
+    if setting == "MERCADOPAGO_ACCESS_TOKEN":
+        # Env vence o banco; valor só no banco é legado pra migrar.
+        if str(getattr(config, "mp_access_token", "") or "").strip():
+            return "definida (servidor)"
+        if (saved.get(setting) or "").strip():
+            return "definida (banco — migrar p/ servidor)"
+        return "não definida"
     if (saved.get(setting) or "").strip():
         return "definida (painel)"
     if setting in {"LS_USUARIO", "LS_SENHA"} and setting in saved:
@@ -487,16 +494,17 @@ async def cb_key(query: CallbackQuery, config: Config, db: Database) -> None:
         return
     setting, label, help_text, _is_url = KEYS[alias]
     saved = await db.all_owner_settings()
+    rows = []
+    if alias != "mp":
+        rows.append([_btn("Enviar novo valor", f"own:ask:key:{alias}")])
+    rows.append(_back("own:chaves"))
     await edit_screen(
         query,
         f"<b>{label}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"{help_text}\n\n"
         f"Estado: <b>{_origem_chave(config, saved, setting)}</b>",
-        _kb([
-            [_btn("Enviar novo valor", f"own:ask:key:{alias}")],
-            _back("own:chaves"),
-        ]),
+        _kb(rows),
     )
 
 
@@ -676,6 +684,15 @@ async def cb_order(query: CallbackQuery, config: Config, db: Database) -> None:
     if not order:
         await edit_screen(query, "Pedido não encontrado.", _kb([_back("own:pedidos")]))
         return
+    block = await db.order_refund_block_reason(order)
+    remaining_cents = await db.order_refund_remaining_cents(order)
+    rows = []
+    if not block:
+        rows.append(
+            [_btn("Devolver ao saldo do cliente", f"own:refund:{order_id}")]
+        )
+    rows.append([_btn("Marcar como entregue", f"own:complete:{order_id}")])
+    rows.append(_back("own:pedidos:analise"))
     await edit_screen(
         query,
         f"<b>PEDIDO #{order_id}</b>\n"
@@ -685,13 +702,15 @@ async def cb_order(query: CallbackQuery, config: Config, db: Database) -> None:
         f"Cliente: <code>{order['user_id']}</code>\n"
         f"ID: <code>{html.escape(str(order.get('game_id') or '—'))}</code>\n"
         f"Status: <b>{order['status']}</b>\n\n"
-        "<b>Devolver ao saldo</b> estorna o valor integral para a carteira "
-        "do cliente. <b>Marcar entregue</b> fecha o pedido sem estorno.",
-        _kb([
-            [_btn("Devolver ao saldo do cliente", f"own:refund:{order_id}")],
-            [_btn("Marcar como entregue", f"own:complete:{order_id}")],
-            _back("own:pedidos:analise"),
-        ]),
+        + (
+            f"Estorno bloqueado: {html.escape(block)}.\n\n"
+            if block
+            else "<b>Devolver ao saldo</b> estorna o restante "
+            f"(R$ {format_price(remaining_cents / 100)}) para a carteira "
+            "do cliente. "
+        )
+        + "<b>Marcar entregue</b> fecha o pedido sem estorno.",
+        _kb(rows),
     )
 
 
@@ -704,11 +723,22 @@ async def cb_refund_confirm(query: CallbackQuery, config: Config, db: Database) 
     order = await db.get_order(order_id)
     if not order:
         return
+    block = await db.order_refund_block_reason(order)
+    if block:
+        await edit_screen(
+            query,
+            f"<b>Pedido #{order_id} não pode ser estornado.</b>\n\n"
+            f"Motivo: {html.escape(block)}. Nada foi feito.",
+            _kb([_back(f"own:ord:{order_id}")]),
+        )
+        return
+    remaining_cents = await db.order_refund_remaining_cents(order)
     await edit_screen(
         query,
         f"<b>Confirmar devolução do pedido #{order_id}?</b>\n\n"
-        f"R$ {format_price(float(order['amount']))} voltam para o saldo "
-        f"do cliente <code>{order['user_id']}</code> e ele é avisado.",
+        f"R$ {format_price(remaining_cents / 100)} (restante) voltam "
+        f"para o saldo do cliente <code>{order['user_id']}</code> "
+        "e ele é avisado.",
         _kb([
             [_btn("Sim, devolver", f"own:refundok:{order_id}")],
             _back(f"own:ord:{order_id}", "‹ Voltar sem devolver"),
@@ -722,15 +752,23 @@ async def cb_refund_ok(query: CallbackQuery, config: Config, db: Database, bot: 
         return await _deny(query)
     order_id = int(query.data.split(":")[-1])
     order = await db.get_order(order_id)
-    if not order or order["status"] in {"refunded", "delivered", "pending", "expired"}:
-        await query.answer("Pedido já resolvido.", show_alert=True)
+    if not order:
+        await query.answer("Pedido não encontrado.", show_alert=True)
         return
-    amount = Decimal(str(order["amount"])).quantize(Decimal("0.01"))
-    cents = int((amount * 100).to_integral_value())
-    new_balance = await db.credit_wallet(
-        int(order["user_id"]), cents, order_id=order_id,
+    # Prova de pagamento/débito + bloqueio active/sending, conferidos
+    # de novo na confirmação (status pode ter mudado na tela aberta).
+    block = await db.order_refund_block_reason(order)
+    if block:
+        await query.answer(f"Não estornado: {block}", show_alert=True)
+        return
+    remaining_cents = await db.order_refund_remaining_cents(order)
+    new_balance, credited = await db.credit_wallet_once(
+        int(order["user_id"]), remaining_cents, order_id=order_id,
         description=f"Estorno do pedido #{order_id}",
+        purpose="refund",
     )
+    credited_cents = remaining_cents if credited else 0
+    amount = Decimal(credited_cents) / Decimal(100)
     await db.update_order_status(order_id, "refunded", "estorno pelo painel do dono")
     try:
         await bot.send_message(
@@ -757,8 +795,13 @@ async def cb_complete(query: CallbackQuery, config: Config, db: Database, bot: B
         return await _deny(query)
     order_id = int(query.data.split(":")[-1])
     order = await db.get_order(order_id)
-    if not order or order["status"] in {"delivered", "refunded", "pending", "expired"}:
-        await query.answer("Pedido já resolvido.", show_alert=True)
+    if not order or order["status"] in {
+        "delivered", "refunded", "pending", "expired",
+        "active", "sending", "processing", "reserved",
+    }:
+        await query.answer(
+            "Pedido já resolvido ou ainda em andamento.", show_alert=True
+        )
         return
     await db.update_order_status(order_id, "delivered", "concluído pelo painel do dono")
     try:
@@ -992,6 +1035,18 @@ async def cb_ask(
         back = f"own:lp:{ref}"
     elif action.startswith("key:"):
         alias = action.split(":", 1)[1]
+        if alias == "mp":
+            await edit_screen(
+                query,
+                "<b>Token Pix (Mercado Pago)</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "Por segurança o token <b>não é salvo no banco/painel</b>.\n\n"
+                "Defina <code>MERCADOPAGO_ACCESS_TOKEN</code> nas variáveis "
+                "de ambiente do servidor e reinicie o bot. Se existir "
+                "valor antigo no banco, a variável do servidor vence.",
+                _kb([_back("own:key:mp")]),
+            )
+            return
         setting, label, help_text, _is_url = KEYS[alias]
         current = await db.get_owner_setting(setting) or ""
         title = label
@@ -1033,8 +1088,6 @@ async def _apply_key_live(alias: str, value: str, services: dict) -> None:
         services["ffhub_shop"]._key = value
     elif alias == "autosystem" and services.get("autosystem_likes_api"):
         services["autosystem_likes_api"]._key = value
-    elif alias == "mp" and services.get("gateway"):
-        services["gateway"]._token = value
     elif alias == "passe" and services.get("passe"):
         services["passe"]._key = value
     elif alias == "likes" and services.get("likes_api"):
@@ -1206,6 +1259,18 @@ async def receive_value(
             await state.clear()
             return
         setting, label, _help, is_url = KEYS[alias]
+        if alias == "mp":
+            try:
+                await message.delete()
+            except Exception:  # noqa: BLE001
+                pass
+            return await done(
+                "<b>Token do Mercado Pago não é salvo no banco.</b>\n\n"
+                "Defina <code>MERCADOPAGO_ACCESS_TOKEN</code> nas variáveis "
+                "de ambiente do servidor e reinicie. Sua mensagem com o "
+                "valor foi apagada e nada foi salvo nem aplicado.",
+                "own:chaves",
+            )
         # Senha do Like System pode ter espaço: vale a mensagem inteira.
         # "-" limpa o campo (Scarpe volta pra kasane).
         if alias in {"ls_usuario", "ls_senha"} and raw == "-":

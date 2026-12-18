@@ -233,7 +233,7 @@ PAGOU_HELP = (
 
 # ---------- /pagou ----------
 
-@router.message(Command("pagou"))
+@router.message(Command("pagou"), F.chat.type == "private")
 async def cmd_pagou(
     message: Message,
     command: CommandObject,

@@ -38,11 +38,11 @@ class PasseApi:
                     )
                     return ApiResult(ok=ok, status=resp.status, data=data or {})
         except aiohttp.ClientError as exc:
-            logger.warning("Erro de rede na Passe API %s: %s", path, exc)
-            return ApiResult(ok=False, status=0, data={}, error=str(exc))
+            logger.warning("Erro de rede na Passe API %s: %s", path, type(exc).__name__)
+            return ApiResult(ok=False, status=0, data={}, error="erro_rede")
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Erro inesperado na Passe API %s", path)
-            return ApiResult(ok=False, status=0, data={}, error=str(exc))
+            logger.warning("Erro inesperado na Passe API %s: %s", path, type(exc).__name__)
+            return ApiResult(ok=False, status=0, data={}, error="erro_interno")
 
     async def confirmar(self, game_id: str, region: str = "BR") -> ApiResult:
         return await self._get(

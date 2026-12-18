@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import inspect
 import logging
 import os
 import time
@@ -61,6 +62,22 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
 )
 logger = logging.getLogger("bottg")
+
+
+def _aceita_kwarg(fn, nome: str) -> bool:
+    """True se fn aceita o kwarg (decidido ANTES de chamar, via inspect).
+
+    Fallback por ``except TypeError`` re-disparava o envio quando o
+    TypeError vinha de dentro da chamada já despachada (duplicava likes).
+    Assinatura ilegível (mock/builtin) assume que aceita: produção aceita.
+    """
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return nome in params or any(
+        p.kind == p.VAR_KEYWORD for p in params.values()
+    )
 
 
 # Monitor automático de PIX: o webhook é o caminho principal; o polling é só
@@ -165,205 +182,210 @@ async def watch_ffhub_autolikes(
         try:
             due = await db.due_ffhub_autolikes(limit=50)
             for sub in due:
-                sub_id = int(sub["id"])
-                # O ID pode ter sido removido pelo dono enquanto o lote rodava.
-                if not await db.is_autolike_active(sub_id):
-                    continue
-                # Reserva antes da chamada remota. Se o processo cair durante o envio,
-                # evita repetir imediatamente e gastar saldo duas vezes.
-                await db.reserve_ffhub_autolike_attempt(sub_id)
-
-                _chave500 = (
-                    f"bottg500:{sub_id}:"
-                    f"{datetime.now(BRAZIL_TZ).date().isoformat()}"
-                )
                 try:
+                    sub_id = int(sub["id"])
+                    # O ID pode ter sido removido pelo dono enquanto o lote rodava.
+                    if not await db.is_autolike_active(sub_id):
+                        continue
+                    # Reserva antes da chamada remota. Se o processo cair durante o envio,
+                    # evita repetir imediatamente e gastar saldo duas vezes.
+                    await db.reserve_ffhub_autolike_attempt(sub_id)
+
+                    _chave500 = (
+                        f"bottg500:{sub_id}:"
+                        f"{datetime.now(BRAZIL_TZ).date().isoformat()}"
+                    )
+                    _kwargs500 = {}
+                    if _aceita_kwarg(
+                        ffhub_shop.send_paid_likes, "chave_idempotencia"
+                    ):
+                        _kwargs500["chave_idempotencia"] = _chave500
                     result = await ffhub_shop.send_paid_likes(
-                        str(sub["game_id"]), chave_idempotencia=_chave500
+                        str(sub["game_id"]), **_kwargs500
                     )
-                except TypeError:
-                    result = await ffhub_shop.send_paid_likes(str(sub["game_id"]))
-                if not result.ok:
-                    logger.warning(
-                        "FFHub Auto-Like falhou | sub=%s uid=%s status=%s error=%s",
-                        sub_id,
-                        sub["game_id"],
-                        result.status,
-                        result.error,
-                    )
-                    if result.status == 0:
-                        # Timeout/erro de rede é ambíguo: a FFHub pode ter
-                        # processado antes de a conexão cair. A reserva já deixou
-                        # o próximo envio para o dia seguinte, então não repetimos
-                        # agora e evitamos mandar 500–1000 likes duas vezes.
+                    if not result.ok:
                         logger.warning(
-                            "FFHub Auto-Like com resultado ambíguo; "
-                            "não será repetido no mesmo dia | sub=%s",
+                            "FFHub Auto-Like falhou | sub=%s uid=%s status=%s error=%s",
                             sub_id,
+                            sub["game_id"],
+                            result.status,
+                            result.error,
                         )
-                        await notify_autolike_failure(
-                            bot, sub, label="Auto Like 500", incerto=True
+                        if result.status == 0:
+                            # Timeout/erro de rede é ambíguo: a FFHub pode ter
+                            # processado antes de a conexão cair. A reserva já deixou
+                            # o próximo envio para o dia seguinte, então não repetimos
+                            # agora e evitamos mandar 500–1000 likes duas vezes.
+                            logger.warning(
+                                "FFHub Auto-Like com resultado ambíguo; "
+                                "não será repetido no mesmo dia | sub=%s",
+                                sub_id,
+                            )
+                            await notify_autolike_failure(
+                                bot, sub, label="Auto Like 500", incerto=True
+                            )
+                        else:
+                            await db.retry_ffhub_autolike_later(
+                                sub_id,
+                                result_text=str(result.data or result.error or ""),
+                                delay_seconds=900,
+                            )
+                            await notify_autolike_failure(
+                                bot, sub, label="Auto Like 500"
+                            )
+                        continue
+
+                    data = result.data if isinstance(result.data, dict) else {}
+                    parsed_like = parse_like_delivery(data)
+
+                    def _to_int(value):
+                        if value is None or isinstance(value, bool):
+                            return None
+                        try:
+                            return int(str(value).strip().replace(".", "").replace(",", ""))
+                        except (TypeError, ValueError):
+                            return None
+
+                    sent = _to_int(parsed_like["sent"]) or 0
+                    before = _to_int(parsed_like["before"])
+                    after = _to_int(parsed_like["after"])
+                    nickname = str(parsed_like["nickname"] or "Jogador")
+                    safe_nickname = html.escape(nickname)
+
+                    if sent <= 0:
+                        # ID já no limite diário (ou nada entregue): não é sucesso,
+                        # não conta como entrega do plano e tenta de novo depois.
+                        await handle_autolike_no_delivery(
+                            bot,
+                            db,
+                            sub,
+                            nickname=nickname,
+                            result_text=str(data),
+                            label="Auto Like 500",
                         )
-                    else:
-                        await db.retry_ffhub_autolike_later(
-                            sub_id,
-                            result_text=str(result.data or result.error or ""),
-                            delay_seconds=900,
-                        )
-                        await notify_autolike_failure(
-                            bot, sub, label="Auto Like 500"
-                        )
-                    continue
+                        continue
 
-                data = result.data if isinstance(result.data, dict) else {}
-                parsed_like = parse_like_delivery(data)
-
-                def _to_int(value):
-                    if value is None or isinstance(value, bool):
-                        return None
-                    try:
-                        return int(str(value).strip().replace(".", "").replace(",", ""))
-                    except (TypeError, ValueError):
-                        return None
-
-                sent = _to_int(parsed_like["sent"]) or 0
-                before = _to_int(parsed_like["before"])
-                after = _to_int(parsed_like["after"])
-                nickname = str(parsed_like["nickname"] or "Jogador")
-                safe_nickname = html.escape(nickname)
-
-                if sent <= 0:
-                    # ID já no limite diário (ou nada entregue): não é sucesso,
-                    # não conta como entrega do plano e tenta de novo depois.
-                    await handle_autolike_no_delivery(
-                        bot,
-                        db,
-                        sub,
-                        nickname=nickname,
+                    updated = await db.complete_ffhub_autolike_send(
+                        sub_id,
                         result_text=str(data),
-                        label="Auto Like 500",
+                        nickname=nickname,
+                        likes_before=before,
+                        likes_after=after,
+                        likes_sent=sent,
                     )
-                    continue
+                    if not updated:
+                        continue
 
-                updated = await db.complete_ffhub_autolike_send(
-                    sub_id,
-                    result_text=str(data),
-                    nickname=nickname,
-                    likes_before=before,
-                    likes_after=after,
-                    likes_sent=sent,
-                )
-                if not updated:
-                    continue
-
-                stats = await db.get_ffhub_autolike_status(str(updated["game_id"]))
-                total_accumulated = (
-                    int(stats.get("total_likes_sent") or 0) if stats else sent
-                )
-                done = int(updated["sends_done"])
-                total = int(updated["days_total"])
-
-                layout_fields = dict(
-                    plan="500/1000+ LIKE",
-                    nickname=nickname,
-                    uid=str(updated["game_id"]),
-                    region=str(updated.get("region") or "BR"),
-                    sent=sent,
-                    before=before,
-                    after=after,
-                    done=done,
-                    total=total,
-                    accumulated=total_accumulated,
-                )
-                delivery_text = autolike_layout_text(**layout_fields)
-
-                try:
-                    await send_fancy(
-                        bot,
-                        db,
-                        int(updated["user_id"]),
-                        delivery_text,
+                    stats = await db.get_ffhub_autolike_status(str(updated["game_id"]))
+                    total_accumulated = (
+                        int(stats.get("total_likes_sent") or 0) if stats else sent
                     )
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Falha ao avisar dono/cliente do Auto Like %s", sub_id
-                    )
+                    done = int(updated["sends_done"])
+                    total = int(updated["days_total"])
 
-                notify_chat_id = updated.get("notify_chat_id")
-                notify_thread_id = updated.get("notify_thread_id")
-                if notify_chat_id is not None:
-                    group_kwargs = {}
-                    if notify_thread_id is not None:
-                        group_kwargs["message_thread_id"] = int(notify_thread_id)
+                    layout_fields = dict(
+                        plan="500/1000+ LIKE",
+                        nickname=nickname,
+                        uid=str(updated["game_id"]),
+                        region=str(updated.get("region") or "BR"),
+                        sent=sent,
+                        before=before,
+                        after=after,
+                        done=done,
+                        total=total,
+                        accumulated=total_accumulated,
+                    )
+                    delivery_text = autolike_layout_text(**layout_fields)
+
                     try:
                         await send_fancy(
                             bot,
                             db,
-                            int(notify_chat_id),
-                            delivery_text,
-                            **group_kwargs,
-                        )
-                    except Exception:  # noqa: BLE001
-                        logger.exception(
-                            "Falha ao avisar grupo do Auto Like %s chat=%s",
-                            sub_id,
-                            notify_chat_id,
-                        )
-
-                # Auto Like ativado dentro de um grupo não vai para o grupo de anúncios.
-                if notify_chat_id is None:
-                    try:
-                        await announce_autolike_layout(
-                            bot,
-                            db,
-                            user_id=int(updated["user_id"]),
-                            **layout_fields,
-                        )
-                    except Exception:  # noqa: BLE001
-                        logger.exception(
-                            "Falha ao anunciar envio Auto Like 500 sub=%s",
-                            sub_id,
-                        )
-
-                if updated["status"] == "completed":
-                    # Assinaturas manuais do dono usam order_id negativo e não
-                    # possuem pedido PIX para atualizar.
-                    if int(updated["order_id"]) > 0:
-                        await db.update_order_status(
-                            int(updated["order_id"]), "delivered"
-                        )
-                    completed_text = (
-                        "<b>Plano Auto-Like Premium concluído!</b>\n\n"
-                        f"Nick: <b>{safe_nickname}</b>\n"
-                        f"ID: <code>{updated['game_id']}</code>\n"
-                        f"Total enviado: <b>+{total_accumulated}</b>\n"
-                        f"Foram concluídas <b>{total} entregas diárias</b>."
-                    )
-                    try:
-                        await bot.send_message(
                             int(updated["user_id"]),
-                            completed_text,
+                            delivery_text,
                         )
                     except Exception:  # noqa: BLE001
                         logger.exception(
-                            "Falha ao avisar conclusão FFHub da assinatura %s", sub_id
+                            "Falha ao avisar dono/cliente do Auto Like %s", sub_id
                         )
 
+                    notify_chat_id = updated.get("notify_chat_id")
+                    notify_thread_id = updated.get("notify_thread_id")
                     if notify_chat_id is not None:
                         group_kwargs = {}
                         if notify_thread_id is not None:
                             group_kwargs["message_thread_id"] = int(notify_thread_id)
                         try:
-                            await bot.send_message(
+                            await send_fancy(
+                                bot,
+                                db,
                                 int(notify_chat_id),
-                                completed_text,
+                                delivery_text,
                                 **group_kwargs,
                             )
                         except Exception:  # noqa: BLE001
                             logger.exception(
-                                "Falha ao avisar conclusão no grupo do Auto Like %s",
+                                "Falha ao avisar grupo do Auto Like %s chat=%s",
+                                sub_id,
+                                notify_chat_id,
+                            )
+
+                    # Auto Like ativado dentro de um grupo não vai para o grupo de anúncios.
+                    if notify_chat_id is None:
+                        try:
+                            await announce_autolike_layout(
+                                bot,
+                                db,
+                                user_id=int(updated["user_id"]),
+                                **layout_fields,
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.exception(
+                                "Falha ao anunciar envio Auto Like 500 sub=%s",
                                 sub_id,
                             )
+
+                    if updated["status"] == "completed":
+                        # Assinaturas manuais do dono usam order_id negativo e não
+                        # possuem pedido PIX para atualizar.
+                        if int(updated["order_id"]) > 0:
+                            await db.update_order_status(
+                                int(updated["order_id"]), "delivered"
+                            )
+                        completed_text = (
+                            "<b>Plano Auto-Like Premium concluído!</b>\n\n"
+                            f"Nick: <b>{safe_nickname}</b>\n"
+                            f"ID: <code>{updated['game_id']}</code>\n"
+                            f"Total enviado: <b>+{total_accumulated}</b>\n"
+                            f"Foram concluídas <b>{total} entregas diárias</b>."
+                        )
+                        try:
+                            await bot.send_message(
+                                int(updated["user_id"]),
+                                completed_text,
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.exception(
+                                "Falha ao avisar conclusão FFHub da assinatura %s", sub_id
+                            )
+
+                        if notify_chat_id is not None:
+                            group_kwargs = {}
+                            if notify_thread_id is not None:
+                                group_kwargs["message_thread_id"] = int(notify_thread_id)
+                            try:
+                                await bot.send_message(
+                                    int(notify_chat_id),
+                                    completed_text,
+                                    **group_kwargs,
+                                )
+                            except Exception:  # noqa: BLE001
+                                logger.exception(
+                                    "Falha ao avisar conclusão no grupo do Auto Like %s",
+                                    sub_id,
+                                )
+                except Exception:  # noqa: BLE001
+                    logger.exception("Auto Like 500: erro na assinatura %s; lote segue", sub.get('id'))
         except Exception:  # noqa: BLE001
             logger.exception("Erro no agendador Auto-Like Premium FFHub")
 
@@ -388,157 +410,158 @@ async def watch_autosystem_autolikes(
         try:
             due = await db.due_autosystem_autolikes(limit=50)
             for sub in due:
-                sub_id = int(sub["id"])
-                # O ID pode ter sido removido pelo dono enquanto o lote rodava.
-                if not await db.is_autolike_active(sub_id):
-                    continue
-                await db.reserve_ffhub_autolike_attempt(sub_id)
-
-                _chave220 = (
-                    f"bottg220:{sub_id}:"
-                    f"{datetime.now(BRAZIL_TZ).date().isoformat()}"
-                )
                 try:
+                    sub_id = int(sub["id"])
+                    # O ID pode ter sido removido pelo dono enquanto o lote rodava.
+                    if not await db.is_autolike_active(sub_id):
+                        continue
+                    await db.reserve_ffhub_autolike_attempt(sub_id)
+
+                    _chave220 = (
+                        f"bottg220:{sub_id}:"
+                        f"{datetime.now(BRAZIL_TZ).date().isoformat()}"
+                    )
+                    _kwargs220 = {
+                        "quantity": 220,
+                        "region": str(sub.get("region") or "BR"),
+                    }
+                    if _aceita_kwarg(
+                        autosystem_likes_api.send_like, "chave_idempotencia"
+                    ):
+                        _kwargs220["chave_idempotencia"] = _chave220
                     result = await autosystem_likes_api.send_like(
-                        str(sub["game_id"]),
-                        quantity=220,
-                        region=str(sub.get("region") or "BR"),
-                        chave_idempotencia=_chave220,
+                        str(sub["game_id"]), **_kwargs220
                     )
-                except TypeError:
-                    result = await autosystem_likes_api.send_like(
-                        str(sub["game_id"]),
-                        quantity=220,
-                        region=str(sub.get("region") or "BR"),
-                    )
-                if not result.ok:
-                    logger.warning(
-                        "AutoSystem Auto Like 220 falhou | sub=%s uid=%s status=%s error=%s",
-                        sub_id,
-                        sub["game_id"],
-                        result.status,
-                        result.error,
-                    )
-                    if result.status != 0:
-                        await db.retry_ffhub_autolike_later(
+                    if not result.ok:
+                        logger.warning(
+                            "AutoSystem Auto Like 220 falhou | sub=%s uid=%s status=%s error=%s",
                             sub_id,
-                            result_text=str(result.data or result.error or ""),
-                            delay_seconds=900,
+                            sub["game_id"],
+                            result.status,
+                            result.error,
                         )
-                    await notify_autolike_failure(
-                        bot, sub, label="Auto Like 220",
-                        incerto=result.status == 0,
-                    )
-                    continue
+                        if result.status != 0:
+                            await db.retry_ffhub_autolike_later(
+                                sub_id,
+                                result_text=str(result.data or result.error or ""),
+                                delay_seconds=900,
+                            )
+                        await notify_autolike_failure(
+                            bot, sub, label="Auto Like 220",
+                            incerto=result.status == 0,
+                        )
+                        continue
 
-                data = result.data if isinstance(result.data, dict) else {}
+                    data = result.data if isinstance(result.data, dict) else {}
 
-                def _to_int(value):
-                    if value is None or isinstance(value, bool):
-                        return None
-                    try:
-                        return int(str(value).strip().replace(".", "").replace(",", ""))
-                    except (TypeError, ValueError):
-                        return None
+                    def _to_int(value):
+                        if value is None or isinstance(value, bool):
+                            return None
+                        try:
+                            return int(str(value).strip().replace(".", "").replace(",", ""))
+                        except (TypeError, ValueError):
+                            return None
 
-                before = _to_int(data.get("likes_before"))
-                after = _to_int(data.get("likes_after"))
-                reported = _to_int(data.get("likes_sent"))
-                confirmed = _to_int(data.get("likes_confirmed"))
-                # Recibo e contagem do dia: SÓ o delta medido antes/depois.
-                # Sem contador, usa o menor entre reportado e confirmado;
-                # nunca o maior (dizia +220 com antes/depois mostrando menos).
-                if before is not None and after is not None:
-                    sent = max(0, after - before)
-                elif reported is not None and confirmed is not None:
-                    sent = max(0, min(reported, confirmed))
-                elif confirmed is not None:
-                    sent = max(0, confirmed)
-                elif reported is not None:
-                    sent = max(0, reported)
-                else:
-                    sent = 0
+                    before = _to_int(data.get("likes_before"))
+                    after = _to_int(data.get("likes_after"))
+                    reported = _to_int(data.get("likes_sent"))
+                    confirmed = _to_int(data.get("likes_confirmed"))
+                    # Recibo e contagem do dia: SÓ o delta medido antes/depois.
+                    # Sem contador, usa o menor entre reportado e confirmado;
+                    # nunca o maior (dizia +220 com antes/depois mostrando menos).
+                    if before is not None and after is not None:
+                        sent = max(0, after - before)
+                    elif reported is not None and confirmed is not None:
+                        sent = max(0, min(reported, confirmed))
+                    elif confirmed is not None:
+                        sent = max(0, confirmed)
+                    elif reported is not None:
+                        sent = max(0, reported)
+                    else:
+                        sent = 0
 
-                nickname = str(data.get("nickname") or "Jogador")
-                if sent <= 0:
-                    await handle_autolike_no_delivery(
-                        bot,
-                        db,
-                        sub,
-                        nickname=nickname,
+                    nickname = str(data.get("nickname") or "Jogador")
+                    if sent <= 0:
+                        await handle_autolike_no_delivery(
+                            bot,
+                            db,
+                            sub,
+                            nickname=nickname,
+                            result_text=str(data),
+                            label="Auto Like 220",
+                        )
+                        continue
+
+                    updated = await db.complete_ffhub_autolike_send(
+                        sub_id,
                         result_text=str(data),
-                        label="Auto Like 220",
+                        nickname=nickname,
+                        likes_before=before,
+                        likes_after=after,
+                        likes_sent=sent,
                     )
-                    continue
+                    if not updated:
+                        continue
 
-                updated = await db.complete_ffhub_autolike_send(
-                    sub_id,
-                    result_text=str(data),
-                    nickname=nickname,
-                    likes_before=before,
-                    likes_after=after,
-                    likes_sent=sent,
-                )
-                if not updated:
-                    continue
-
-                done = int(updated["sends_done"])
-                total = int(updated["days_total"])
-                layout_fields = dict(
-                    nickname=nickname,
-                    uid=str(updated["game_id"]),
-                    region=str(updated.get("region") or "BR"),
-                    sent=sent,
-                    before=before,
-                    after=after,
-                    done=done,
-                    total=total,
-                )
-
-                try:
-                    await send_fancy(
-                        bot,
-                        db,
-                        int(updated["user_id"]),
-                        autolike220_text(**layout_fields),
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Falha ao avisar cliente do Auto Like 220 sub=%s",
-                        sub_id,
+                    done = int(updated["sends_done"])
+                    total = int(updated["days_total"])
+                    layout_fields = dict(
+                        nickname=nickname,
+                        uid=str(updated["game_id"]),
+                        region=str(updated.get("region") or "BR"),
+                        sent=sent,
+                        before=before,
+                        after=after,
+                        done=done,
+                        total=total,
                     )
 
-                try:
-                    await announce_autolike220(
-                        bot,
-                        db,
-                        user_id=int(updated["user_id"]),
-                        **layout_fields,
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Falha ao anunciar envio Auto Like 220 sub=%s",
-                        sub_id,
-                    )
-
-                if updated["status"] == "completed":
-                    if int(updated["order_id"]) > 0:
-                        await db.update_order_status(
-                            int(updated["order_id"]),
-                            "delivered",
-                        )
                     try:
-                        await bot.send_message(
+                        await send_fancy(
+                            bot,
+                            db,
                             int(updated["user_id"]),
-                            "<b>Auto Like 220 concluído!</b>\n\n"
-                            f"ID: <code>{updated['game_id']}</code>\n"
-                            f"Foram concluídas <b>{total} entregas</b>.",
+                            autolike220_text(**layout_fields),
                         )
                     except Exception:  # noqa: BLE001
                         logger.exception(
-                            "Falha ao avisar conclusão Auto Like 220 sub=%s",
+                            "Falha ao avisar cliente do Auto Like 220 sub=%s",
                             sub_id,
                         )
+
+                    try:
+                        await announce_autolike220(
+                            bot,
+                            db,
+                            user_id=int(updated["user_id"]),
+                            **layout_fields,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "Falha ao anunciar envio Auto Like 220 sub=%s",
+                            sub_id,
+                        )
+
+                    if updated["status"] == "completed":
+                        if int(updated["order_id"]) > 0:
+                            await db.update_order_status(
+                                int(updated["order_id"]),
+                                "delivered",
+                            )
+                        try:
+                            await bot.send_message(
+                                int(updated["user_id"]),
+                                "<b>Auto Like 220 concluído!</b>\n\n"
+                                f"ID: <code>{updated['game_id']}</code>\n"
+                                f"Foram concluídas <b>{total} entregas</b>.",
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.exception(
+                                "Falha ao avisar conclusão Auto Like 220 sub=%s",
+                                sub_id,
+                            )
+                except Exception:  # noqa: BLE001
+                    logger.exception("Auto Like 220: erro na assinatura %s; lote segue", sub.get('id'))
         except Exception:  # noqa: BLE001
             logger.exception("Erro no agendador Auto Like 220")
 
@@ -634,25 +657,57 @@ async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestra
                     fila.append((int(sub.get("next_send_at") or 0), int(sub["id"]), "720", sub))
             fila.sort(key=lambda item: (item[0], item[1]))
             for _due, _sub_id, plano, sub in fila:
-                if not await db.is_autolike_active(int(sub["id"])):
-                    continue
-                orquestrador = orquestrador720 if plano == "720" else orquestrador2220
-                finish = (
-                    db.finish_autolike720_day if plano == "720"
-                    else db.finish_autolike2220_day
-                )
-                resultados = await orquestrador.executar_rodada([sub])
-                resultado = resultados[0] if resultados else None
-                if resultado is not None and not resultado.dia_descontado:
-                    # Gate/falha/análise: dia não descontado, próxima
-                    # tentativa amanhã 13:01 (não repica o dia todo).
-                    await finish(
-                        int(sub["id"]),
-                        dia_descontado=False,
-                        result_text=str(resultado.to_dict()),
+                try:
+                    if not await db.is_autolike_active(int(sub["id"])):
+                        continue
+                    orquestrador = (
+                        orquestrador720 if plano == "720" else orquestrador2220
                     )
-                elif resultado is not None and resultado.dia_descontado:
+                    finish = (
+                        db.finish_autolike720_day if plano == "720"
+                        else db.finish_autolike2220_day
+                    )
+                    resultados = await orquestrador.executar_rodada([sub])
+                    resultado = resultados[0] if resultados else None
+                    if resultado is None:
+                        continue
+                    if not resultado.dia_descontado:
+                        # Gate/falha/análise: dia não descontado, próxima
+                        # tentativa amanhã 13:01 (não repica o dia todo).
+                        await finish(
+                            int(sub["id"]),
+                            dia_descontado=False,
+                            result_text=str(resultado.to_dict()),
+                        )
+                        continue
+                    # Dia descontado no razão da tentativa. Normalmente o
+                    # aplicar_dia do orquestrador já avançou next_send_at;
+                    # se a assinatura continua devida (ja_existia de um
+                    # aplicar_dia que falhou/caiu), reconcilia UMA vez —
+                    # sem isso o watcher repicava a cada 30s pra sempre.
                     updated = await db.get_autolike_subscription(int(sub["id"]))
+                    if updated and int(updated.get("next_send_at") or 0) <= int(
+                        time.time()
+                    ):
+                        last_sent = int(updated.get("last_sent_at") or 0)
+                        ja_aplicado = bool(last_sent) and (
+                            datetime.fromtimestamp(
+                                last_sent, BRAZIL_TZ
+                            ).date().isoformat()
+                            == str(resultado.data_brt)
+                        )
+                        # ja_aplicado: só avança a janela (finish sem
+                        # desconto não soma dia). Senão aplica o dia
+                        # que faltou, com os números medidos gravados.
+                        updated = await finish(
+                            int(sub["id"]),
+                            dia_descontado=not ja_aplicado,
+                            result_text=str(resultado.to_dict()),
+                            nickname=resultado.nick,
+                            likes_before=resultado.antes,
+                            likes_after=resultado.depois,
+                            likes_sent=int(resultado.total or 0),
+                        ) or updated
                     if (
                         updated
                         and updated["status"] == "completed"
@@ -661,6 +716,11 @@ async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestra
                         await db.update_order_status(
                             int(updated["order_id"]), "delivered"
                         )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "Auto Like 720/2220: erro na assinatura %s; lote segue",
+                        sub.get("id"),
+                    )
         except Exception:  # noqa: BLE001
             logger.exception("Erro no agendador Auto Like 720/2220")
         await asyncio.sleep(30)
@@ -848,7 +908,8 @@ async def main() -> None:
 
     autolike2220 = Orquestrador2220(
         db.db,
-        reserva_fn=reserva_kasane.enviar220,
+        # reserva220 (não enviar220): aceita region= da assinatura.
+        reserva_fn=reserva_kasane.reserva220,
         userbot_fn=kasane_etapas.userbot2000,
         notify_client=_notify_1301_client,
         notify_owner=_notify_1301_owner,

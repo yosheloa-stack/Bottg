@@ -122,9 +122,11 @@ def test_sessao_vencida_reentra_uma_vez():
     api = LikeSystemScarpe("https://likesystem.squareweb.app",
                            "dono", "segredo", transport=transport)
     r = asyncio.run(api.send_likes("123456789"))
-    assert r.ok
-    logins = [c for c in painel.calls if c == ("POST", "/login")]
-    assert len(logins) == 2  # entrada inicial + uma reentrada
+    # Sessão vencida no POST de envio: NÃO repete o envio (pode ter
+    # processado) — devolve incerto e reentra só pra próxima chamada.
+    assert not r.ok and r.incerto
+    envios = [c for c in painel.calls if c == ("POST", "/user/send_likes")]
+    assert len(envios) == 1
 
 
 class PainelSequencia(PainelFake):

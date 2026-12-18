@@ -2,8 +2,9 @@
 
 Dinheiro:
 - Débito de saldo UMA vez por pedido (spend_wallet_once, idempotente).
-- Falha terminal comprovada devolve integral UMA vez (credit_wallet já é
- idempotente por pedido) e marca o pedido como refunded.
+- Falha terminal comprovada devolve o restante UMA vez por finalidade
+ (credit_wallet_once, purpose='refund'; parcial anterior não bloqueia
+ nem duplica) e marca o pedido como refunded.
 - Incerto (ou polling esgotado sem terminal) NÃO devolve nem reexecuta:
  pedido vai para review e os donos são avisados.
 - A execução repete sempre a MESMA chave_idempotencia do pedido local.
@@ -188,18 +189,31 @@ async def _alert_owners(bot, config, text: str) -> None:
             logger.warning("Falha ao avisar dono %s (produtos)", owner_id)
 
 
-async def refund_order(db: Database, order: dict, reason: str) -> int:
-    """Devolve o valor integral ao saldo UMA vez. Retorna o saldo em centavos."""
-    amount = Decimal(str(order.get("amount") or 0)).quantize(Decimal("0.01"))
-    cents = int((amount * 100).to_integral_value())
-    balance = await db.credit_wallet(
+async def refund_order_detailed(
+    db: Database, order: dict, reason: str
+) -> tuple[int, int, bool]:
+    """Devolve só o RESTANTE ao saldo, uma vez por finalidade.
+
+    Retorna (saldo_centavos, centavos_creditados, creditado_agora).
+    Estorno parcial anterior não bloqueia o restante nem duplica."""
+    remaining = await db.order_refund_remaining_cents(order)
+    balance, credited = await db.credit_wallet_once(
         int(order["user_id"]),
-        cents,
+        remaining,
         order_id=int(order["id"]),
         description=f"Estorno do pedido #{order['id']}",
+        purpose="refund",
     )
     await db.update_order_status(int(order["id"]), "refunded", reason[:500])
-    return int(balance)
+    return int(balance), (remaining if credited else 0), credited
+
+
+async def refund_order(db: Database, order: dict, reason: str) -> int:
+    """Devolve o restante ao saldo UMA vez. Retorna o saldo em centavos."""
+    balance, _credited_cents, _credited = await refund_order_detailed(
+        db, order, reason
+    )
+    return balance
 
 
 async def executar_compra(
@@ -349,7 +363,9 @@ async def executar_compra(
             return await finish_review(last_detail)
 
         if status in REFUND_STATUSES or http_status == 409:
-            balance_cents = await refund_order(db, order, last_detail)
+            balance_cents, credited_cents, _credited = (
+                await refund_order_detailed(db, order, last_detail)
+            )
             motivo = {
                 "destino_invalido": "O destino informado não foi aceito. "
                 "Confira o ID/token e tente de novo.",
@@ -367,7 +383,7 @@ async def executar_compra(
                 f"Produto: <b>{html.escape(nome)}</b>\n"
                 f"Pedido: <code>#{order_id}</code>\n"
                 f"{motivo}\n\n"
-                f"<b>R$ {format_price(amount)}</b> devolvidos ao seu saldo.\n"
+                f"<b>R$ {_brl(credited_cents)}</b> devolvidos ao seu saldo.\n"
                 f"Saldo atual: <b>R$ {_brl(balance_cents)}</b>",
                 back_home(),
             )
@@ -379,23 +395,49 @@ async def executar_compra(
     return await finish_review(f"polling esgotado {last_detail}")
 
 
-async def sweep_interrupted_orders(db: Database, bot, config) -> int:
-    """Boot: pedido da loja em 'sending' perdeu o token (não é guardado).
+# Pedidos que podem ficar presos em 'sending' num restart: loja
+# kasane, presente/diamantes/Snickers legados, passe, 2000 legado e
+# Auto Like legado (código antigo e envio único). Envio externo pode
+# ter acontecido: nunca reenvia nem devolve no escuro.
+SWEEP_SENDING_CODES = {
+    PRODUCT_CODE,
+    "likes2k",
+    "passe",
+    "gift",
+    "snickers",
+    "autolike",
+    "like2_single",
+}
+SWEEP_SENDING_PREFIXES = ("dima_", "autolike", "like2_")
 
- Não dá para retomar nem devolver no escuro: vai para review e os donos
- são avisados. Retorna quantos foram marcados.
- """
+
+def _sweep_sending(order: dict) -> bool:
+    code = str(order.get("product_code") or "")
+    return code in SWEEP_SENDING_CODES or code.startswith(
+        SWEEP_SENDING_PREFIXES
+    )
+
+
+async def sweep_interrupted_orders(db: Database, bot, config) -> int:
+    """Boot: pedido em 'sending' foi interrompido por restart.
+
+    Loja (token perdido), presente, diamantes, Snickers, passe,
+    2000 e Auto Like legado: o envio externo pode ter acontecido
+    antes do restart. Não dá para retomar nem devolver no escuro:
+    vai para review e cliente/donos são avisados. Retorna quantos
+    foram marcados.
+    """
     count = 0
     for order in await db.orders_with_status("sending", limit=100):
-        # Loja (token perdido), 2000 Likes e Passe: envio externo pode ter
-        # acontecido antes do restart. Nunca reenviar nem devolver no
-        # escuro: análise do dono com aviso ao cliente.
-        if order.get("product_code") not in {PRODUCT_CODE, "likes2k", "passe"}:
+        if not _sweep_sending(order):
             continue
         meta = order_meta(order) if order.get("product_code") == PRODUCT_CODE else {}
-        await db.update_order_status(
-            int(order["id"]), "review", "interrompido por restart"
-        )
+        # Transição atômica: se outro caminho já resolveu, não mexe.
+        if not await db.transition_order_status(
+            int(order["id"]), "sending", "review",
+            "interrompido por restart",
+        ):
+            continue
         count += 1
         try:
             await bot.send_message(
@@ -409,13 +451,17 @@ async def sweep_interrupted_orders(db: Database, bot, config) -> int:
             )
         except Exception:  # noqa: BLE001
             pass
+        produto = (
+            str(meta.get("nome") or "")
+            or str(order.get("product_code") or "")
+        )
         await _alert_owners(
             bot,
             config,
             "<b>Pedido interrompido por restart (análise)</b>\n"
             f"Pedido: <code>#{order['id']}</code>\n"
             f"Cliente: <code>{order['user_id']}</code>\n"
-            f"Produto: {html.escape(str(meta.get('nome') or ''))}\n"
+            f"Produto: {html.escape(produto)}\n"
             f"Valor: R$ {format_price(Decimal(str(order.get('amount') or 0)))} "
             "(NÃO devolvido)\n\n"
             f"Resolver: <code>/reembolsar {order['id']}</code> ou "

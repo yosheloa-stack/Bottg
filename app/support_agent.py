@@ -464,19 +464,39 @@ class SupportAgent:
         if not order.get("payment_id"):
             return {"pedido": order["id"], "erro": "Pedido sem PIX gerado."}
 
-        status = await self.gateway.get_status(str(order["payment_id"]))
+        # Núcleo único (igual webhook/polling/"Já paguei"): reconsulta
+        # no MP, confere valor/moeda/referência, claim atômico e só
+        # entrega pending/expired/paid. Nunca fulfill direto daqui.
+        from app.webhook import handle_payment_update
+
+        outcome = await handle_payment_update(
+            self.db, self.gateway, self.delivery, order,
+            str(order["payment_id"]), config=self.config,
+        )
+        refreshed = await self.db.get_order(int(order["id"])) or order
         result: dict[str, Any] = {
             "pedido": order["id"],
             "pagamento_id": order["payment_id"],
-            "status_mercado_pago": status.value,
-            "status_pedido": order["status"],
+            "resultado": outcome,
+            "status_pedido": refreshed["status"],
+            "entrega_ok": outcome in {"delivered", "already", "awaiting_id", "active"},
         }
-        if status == PaymentStatus.APPROVED and order["status"] in ("pending", "expired"):
-            ok = await self.delivery.fulfill_order(int(order["id"]))
-            refreshed = await self.db.get_order(int(order["id"])) or order
-            result["acao"] = "Pagamento aprovado: entrega disparada agora."
-            result["entrega_ok"] = ok
-            result["status_pedido"] = refreshed["status"]
+        if outcome == "delivered":
+            result["acao"] = "Pagamento aprovado e conferido: entrega feita agora."
+        elif outcome == "pending":
+            result["acao"] = "PIX ainda não aprovado; nada foi entregue."
+        elif outcome == "mismatch":
+            result["acao"] = (
+                "Pagamento aprovado com valor divergente: NÃO entregue, "
+                "dono alertado para conferir manualmente."
+            )
+        elif outcome == "refunded":
+            result["acao"] = "Pagamento estornado/contestado: nada foi entregue."
+        elif outcome in {"failed", "review", "sending", "processing", "reserved"}:
+            result["acao"] = (
+                "Pagamento confirmado, mas a entrega não concluiu "
+                f"({outcome}); encaminhar para a equipe, sem cobrar de novo."
+            )
         return result
 
     async def _tool_saldo_carteira(self, user_id: int, admin: bool, args: dict) -> Any:
@@ -585,6 +605,12 @@ class SupportAgent:
             return {"erro": order}
         if order["status"] == "delivered":
             return {"pedido": order["id"], "obs": "Pedido já entregue; nada a fazer."}
+        if order["status"] in {"refunded", "cancelled", "partial"}:
+            return {
+                "pedido": order["id"],
+                "obs": f"Pedido {order['status']}: reentrega bloqueada.",
+                "status": order["status"],
+            }
         if order.get("paid_with") == "binance":
             # Binance não passa pelo Mercado Pago: só reentrega se o e-mail já confirmou.
             if order["status"] in {"pending", "expired", "cancelled"}:
@@ -596,6 +622,31 @@ class SupportAgent:
         elif order.get("paid_with") != "balance":
             if not order.get("payment_id"):
                 return {"pedido": order["id"], "erro": "Pedido sem PIX gerado."}
+            if order["status"] in {"pending", "expired", "paid"}:
+                # Ainda não entregue: mesmo núcleo do webhook (confere
+                # valor/moeda/referência antes de entregar).
+                from app.webhook import handle_payment_update
+
+                outcome = await handle_payment_update(
+                    self.db, self.gateway, self.delivery, order,
+                    str(order["payment_id"]), config=self.config,
+                )
+                refreshed = await self.db.get_order(int(order["id"])) or order
+                return {
+                    "pedido": order["id"],
+                    "resultado": outcome,
+                    "entrega_ok": outcome in {
+                        "delivered", "already", "awaiting_id", "active",
+                    },
+                    "status_pedido": refreshed["status"],
+                    **(
+                        {"resposta_entrega": _short(refreshed.get("delivery_info"))}
+                        if admin
+                        else {}
+                    ),
+                }
+            # failed/review (admin): pagamento já tinha sido conferido
+            # na 1ª entrega; reconfirma aprovado antes de reentregar.
             status = await self.gateway.get_status(str(order["payment_id"]))
             if status != PaymentStatus.APPROVED:
                 return {

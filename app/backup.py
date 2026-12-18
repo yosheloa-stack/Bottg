@@ -72,6 +72,22 @@ def _has_data(path: Path) -> bool:
         return False
 
 
+def _is_bottg_db(path: Path) -> bool:
+    """SQLite com as tabelas essenciais do Bottg (anti arquivo trocado)."""
+    if not _is_sqlite(path):
+        return False
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            tables = {r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+    return {"users", "orders", "wallets"} <= tables
+
+
 async def restore_if_needed(bot: Bot, db_path: str, owner_ids: list[int]) -> bool:
     """Restaura o último backup fixado se o banco local não tiver dados."""
     path = Path(db_path)
@@ -93,7 +109,7 @@ async def restore_if_needed(bot: Bot, db_path: str, owner_ids: list[int]) -> boo
         tmp = path.with_suffix(".restore")
         try:
             await bot.download(doc, destination=tmp)
-            if not _is_sqlite(tmp):
+            if not _is_bottg_db(tmp):
                 logger.error("Backup fixado do dono %s não é um SQLite válido.", owner_id)
                 tmp.unlink(missing_ok=True)
                 continue
@@ -224,7 +240,7 @@ async def cmd_restore(message: Message, bot: Bot, db: Database, config: Config) 
     path = Path(config.db_path)
     tmp = path.with_suffix(".restore")
     await bot.download(doc, destination=tmp)
-    if not _is_sqlite(tmp):
+    if not _is_bottg_db(tmp):
         tmp.unlink(missing_ok=True)
         await message.answer("Esse arquivo não é um banco SQLite válido.")
         return

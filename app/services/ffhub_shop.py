@@ -242,6 +242,11 @@ class FFHubShopApi:
                         else:
                             explicit_ok = bool(explicit)
                         ok = ok and explicit_ok
+                    # HTTP 200 com erro/error preenchido é FALHA, mesmo
+                    # sem success=false: tratar como sucesso entregava
+                    # (e cobrava) pedido que a API recusou.
+                    if str(data.get("erro") or data.get("error") or "").strip():
+                        ok = False
 
                     error = (
                         data.get("erro")
@@ -468,13 +473,17 @@ def failure_kind(result: FFHubResult) -> str:
 
 
 def failure_is_safe_to_refund(result: FFHubResult) -> bool:
-    """True quando há garantia razoável de que nada foi debitado/entregue."""
+    """True quando há garantia razoável de que nada foi debitado/entregue.
+
+    503 ("unavailable") fica FORA: pode vir de gateway/serviço que já
+    processou o pedido antes de cair — reembolsar no automático
+    arriscava entregar e devolver o dinheiro. Vai para análise.
+    """
     return failure_kind(result) in {
         "config",
         "invalid",
         "forbidden",
         "not_found",
-        "unavailable",
     }
 
 

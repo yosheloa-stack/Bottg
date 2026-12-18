@@ -98,11 +98,20 @@ class DeliveryService:
 
         if order["status"] == "delivered":
             return True
+        if order["status"] in {"refunded", "cancelled", "review"}:
+            # Estornado/cancelado nunca entrega de novo (webhook pode
+            # repetir); em análise só o dono resolve (/reembolsar ou
+            # /concluir), sem reexecutar no escuro.
+            logger.warning(
+                "fulfill_order: pedido %s em %s, sem entregar",
+                order_id, order["status"],
+            )
+            return False
 
         product = self.config.products.get(order["product_code"])
         if not product:
             logger.error("Produto desconhecido no pedido %s", order_id)
-            await self._notify_failure(order)
+            await self._fail_definite(order, "produto desconhecido")
             return False
 
         # Trava OB56: produto de like não entrega/ativa com a API
@@ -142,7 +151,9 @@ class DeliveryService:
         if product.delivery == "api_gift" or product.delivery in TOKEN_DELIVERIES:
             if not self.api_orders:
                 logger.error("API de produtos não inicializada pedido=%s", order_id)
-                await self._notify_failure(order)
+                await self._fail_definite(
+                    order, "API de produtos não inicializada"
+                )
                 return False
             if product.delivery == "api_gift":
                 return await self.api_orders.deliver_gift(order)
@@ -221,7 +232,7 @@ class DeliveryService:
             try:
                 amount = Decimal(str(order["amount"])).quantize(Decimal("0.01"))
                 amount_cents = int((amount * 100).to_integral_value())
-                new_balance = await self.db.credit_wallet(
+                new_balance, _credited = await self.db.credit_wallet_once(
                     int(order["user_id"]),
                     amount_cents,
                     order_id=order_id,
@@ -230,6 +241,7 @@ class DeliveryService:
                         if order.get("paid_with") == "binance"
                         else "Recarga via PIX"
                     ),
+                    purpose="topup",
                 )
                 await self.db.update_order_status(order_id, "delivered")
                 await self.bot.send_message(
@@ -271,33 +283,18 @@ class DeliveryService:
         if product.delivery == "vip_access":
             try:
                 days = int(order.get("plan_days") or product.days or 30)
-                # Crash entre estender e marcar delivered: o registro em
-                # payments (order_id UNIQUE) prova que já estendeu uma vez.
-                ja_registrado = await self.db.payment_for_order(order_id)
-                if ja_registrado:
-                    vip = await self.db.get_vip(int(order["user_id"])) or {
-                        "expires_at": ja_registrado.get("expires_at") or 0
-                    }
-                else:
-                    vip = await self.db.extend_vip(
-                        int(order["user_id"]),
-                        days,
-                        int(order["user_id"]),
-                    )
-                await self.db.update_order_status(order_id, "delivered")
+                # Extensão + registro + delivered numa transação só:
+                # crash/retry nunca soma os dias de novo nem perde o
+                # registro do pagamento.
+                vip = await self.db.activate_vip_for_order(
+                    order_id,
+                    int(order["user_id"]),
+                    days,
+                    self.db.order_amount_cents(order),
+                    method=str(order.get("paid_with") or "pix"),
+                    added_by=int(order["user_id"]),
+                )
                 expires_at = int(vip.get("expires_at") or 0)
-                try:
-                    await self.db.record_payment(
-                        "vip",
-                        int(order["user_id"]),
-                        int(round(float(order.get("amount") or 0) * 100)),
-                        days=days,
-                        expires_at=expires_at,
-                        method=str(order.get("paid_with") or "pix"),
-                        order_id=order_id,
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception("Falha ao registrar pagamento do VIP %s", order_id)
                 until = (
                     datetime.fromtimestamp(
                         expires_at, ZoneInfo("America/Sao_Paulo")
@@ -324,26 +321,16 @@ class DeliveryService:
         if product.delivery == "bot_rental":
             try:
                 days = int(order.get("plan_days") or product.days or 30)
-                rental_id = await self.db.create_bot_rental(
+                # Licença + registro + delivered numa transação só:
+                # retry devolve a mesma licença, sem criar outra.
+                rental = await self.db.activate_rental_for_order(
                     order_id,
                     int(order["user_id"]),
-                    days=days,
+                    days,
+                    self.db.order_amount_cents(order),
+                    method=str(order.get("paid_with") or "pix"),
                 )
-                await self.db.update_order_status(order_id, "delivered")
-                try:
-                    rental = await self.db.get_bot_rental(rental_id)
-                    await self.db.record_payment(
-                        "rental",
-                        int(order["user_id"]),
-                        int(round(float(order.get("amount") or 0) * 100)),
-                        days=days,
-                        expires_at=int(rental["expires_at"]) if rental else 0,
-                        method=str(order.get("paid_with") or "pix"),
-                        order_id=order_id,
-                        ref_id=rental_id,
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception("Falha ao registrar pagamento do aluguel %s", order_id)
+                rental_id = int(rental["rental_id"])
                 me = await self.bot.get_me()
                 add_url = (
                     f"https://t.me/{me.username}?startgroup=rent_{rental_id}"
@@ -370,7 +357,7 @@ class DeliveryService:
         # Claim atômico antes do envio externo: crash no meio deixa o
         # pedido em 'sending' pra análise, nunca reenvia no escuro.
         claimed = False
-        for from_status in ("pending", "paid", "expired"):
+        for from_status in ("pending", "paid", "expired", "failed"):
             if await self.db.transition_order_status(
                 order_id, from_status, "sending"
             ):
@@ -387,12 +374,17 @@ class DeliveryService:
             elif product.delivery == "autolike":
                 result = await self.autolike.add_auto(game_id, days=product.days)
             else:
+                # Nada foi enviado: falha definitiva, estorna.
                 logger.error("Tipo de entrega desconhecido: %s", product.delivery)
-                await self._notify_failure(order)
+                await self._fail_definite(
+                    order, f"entrega desconhecida: {product.delivery}"
+                )
                 return False
         except Exception:  # noqa: BLE001
+            # Exceção no meio da chamada externa: pode ter processado.
+            # Incerto vai para análise, nunca estorna nem reenvia.
             logger.exception("Erro na entrega do pedido %s", order_id)
-            await self._notify_failure(order)
+            await self._fail_uncertain(order, "exceção na entrega legada")
             return False
 
         if not result.ok:
@@ -403,8 +395,14 @@ class DeliveryService:
                 result.data,
                 result.error,
             )
-            await self.db.update_order_status(order_id, "failed", str(result.data))
-            await self._notify_failure(order)
+            detail = (
+                f"http={result.status} erro={result.error or '-'} "
+                f"data={str(result.data)[:300]}"
+            )
+            if self._legacy_failure_definite(result):
+                await self._fail_definite(order, detail)
+            else:
+                await self._fail_uncertain(order, detail)
             return False
 
         await self.db.update_order_status(order_id, "delivered", str(result.data))
@@ -412,6 +410,103 @@ class DeliveryService:
         await self.db.decrement_stock(order["product_code"])
         await self._notify_success(order, product, result.data)
         return True
+
+    @staticmethod
+    def _legacy_failure_definite(result) -> bool:
+        """Falha legada com garantia de que nada foi entregue.
+
+        Definitiva: recusa explícita (4xx, exceto 408), indisponível
+        (503) ou sucesso=false declarado pelo serviço. Incerto:
+        rede/timeout (status 0), 408 e 5xx — pode ter processado.
+        """
+        status = int(getattr(result, "status", 0) or 0)
+        if status == 503:
+            return True
+        if 400 <= status < 500 and status != 408:
+            return True
+        data = getattr(result, "data", None)
+        if 200 <= status < 300 and isinstance(data, dict):
+            if data.get("sucesso") is False or data.get("success") is False:
+                return True
+        return False
+
+    async def _alert_admins(self, order: dict, title: str, detail: str) -> None:
+        for admin_id in self.config.admin_ids:
+            try:
+                await self.bot.send_message(
+                    admin_id,
+                    f"<b>{title}</b>\n"
+                    f"Pedido: <code>#{order['id']}</code>\n"
+                    f"Cliente: <code>{order['user_id']}</code>\n"
+                    f"Produto: {order['product_code']}\n"
+                    f"Valor: R$ {format_price(Decimal(str(order.get('amount') or 0)))}\n"
+                    f"Detalhe: <code>{detail[:400]}</code>\n\n"
+                    f"Resolver: <code>/reembolsar {order['id']}</code> ou "
+                    f"<code>/concluir {order['id']}</code>",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _fail_definite(self, order: dict, detail: str) -> None:
+        """Falha definitiva: estorna o restante ao saldo uma vez.
+
+        Sem prova de pagamento/débito não cria saldo do nada: vai
+        para análise do dono."""
+        order_id = int(order["id"])
+        if await self.db.order_payment_proof(order) is None:
+            await self._fail_uncertain(
+                order, f"{detail} (sem prova de pagamento)"
+            )
+            return
+        remaining = await self.db.order_refund_remaining_cents(order)
+        new_balance, credited = await self.db.credit_wallet_once(
+            int(order["user_id"]),
+            remaining,
+            order_id=order_id,
+            description=f"Estorno do pedido #{order_id}",
+            purpose="refund",
+        )
+        await self.db.update_order_status(order_id, "refunded", detail[:1000])
+        credited_cents = remaining if credited else 0
+        try:
+            await self.bot.send_message(
+                int(order["user_id"]),
+                "<b>Não foi possível concluir o seu pedido.</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"Pedido: <code>#{order_id}</code>\n\n"
+                f"O valor de <b>R$ {format_price(Decimal(credited_cents) / Decimal(100))}</b> "
+                "foi devolvido ao seu saldo no bot.\n"
+                f"Saldo atual: <b>R$ {format_price(Decimal(new_balance) / Decimal(100))}</b>",
+                reply_markup=back_home(),
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Falha ao avisar estorno ao usuário %s", order.get("user_id")
+            )
+        await self._alert_admins(
+            order, "Entrega falhou (estornado ao saldo)", detail
+        )
+
+    async def _fail_uncertain(self, order: dict, detail: str) -> None:
+        """Falha incerta: pedido em análise, sem estorno nem reenvio."""
+        order_id = int(order["id"])
+        await self.db.update_order_status(order_id, "review", detail[:1000])
+        try:
+            await self.bot.send_message(
+                int(order["user_id"]),
+                "<b>Pedido em análise</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"Pedido: <code>#{order_id}</code>\n\n"
+                "A entrega ainda não foi confirmada. Nossa equipe vai "
+                "verificar e retornar o mais rápido possível. "
+                "Não compre de novo antes do retorno.",
+                reply_markup=back_home(),
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Falha ao avisar análise ao usuário %s", order.get("user_id")
+            )
+        await self._alert_admins(order, "Pedido precisa de análise", detail)
 
     async def _notify_ob56(self, order: dict) -> None:
         """Aviso OB56 ao cliente, uma vez por pedido neste processo."""

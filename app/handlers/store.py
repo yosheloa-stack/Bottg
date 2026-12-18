@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import logging
 from datetime import datetime
@@ -1063,7 +1064,9 @@ async def _checkout_details(
 
     if code == "passe":
         uid = clean_game_id(ref_value)
-        if not is_valid_game_id(uid) or rp.stock == 0:
+        # rp.available (estoque + preço + serviço pronto/fora de venda):
+        # callback antigo não compra passe indisponível/legado.
+        if not is_valid_game_id(uid) or not rp.available or rp.stock == 0:
             return None
         return price, rp.title, uid, 0, "{}"
 
@@ -1254,7 +1257,8 @@ async def _checkout_balance_locked(
         metadata=metadata,
         paid_with="balance",
     )
-    ok, remaining = await db.spend_wallet(
+    # Débito idempotente por pedido: retry/toque duplo nunca cobra 2x.
+    ok, remaining, _already = await db.spend_wallet_once(
         query.from_user.id,
         cents,
         order_id=order_id,
@@ -1309,6 +1313,15 @@ async def purchase_receive_id(
         )
         return
 
+    if not rp.available:
+        await state.clear()
+        await message.answer(
+            "<b>Passe temporariamente indisponível.</b>\n\n"
+            "Nada foi cobrado. Tente novamente mais tarde.",
+            reply_markup=back_home(),
+        )
+        return
+
     checking = await message.answer("Validando ID...")
     info = await passe.confirmar(game_id, region=config.default_region)
 
@@ -1325,10 +1338,12 @@ async def purchase_receive_id(
     nick = info.data.get("nickname") or info.data.get("nick") or nick
     level = info.data.get("nivel") or info.data.get("level")
     account_region = info.data.get("regiao") or config.default_region
+    # Nick/nível/região vêm da API: escapar antes do HTML do Telegram
+    # (nick com <b>/<a> quebrava a mensagem ou injetava marcação).
     nick_line = (
-        f"Nick: <b>{nick or 'Não informado'}</b>\n"
-        f"Nível: <b>{level or '—'}</b>\n"
-        f"Região: <b>{account_region}</b>\n"
+        f"Nick: <b>{html.escape(str(nick or 'Não informado'))}</b>\n"
+        f"Nível: <b>{html.escape(str(level or '—'))}</b>\n"
+        f"Região: <b>{html.escape(str(account_region))}</b>\n"
     )
 
     price, is_reseller, discount = await _effective_price(
@@ -1368,7 +1383,9 @@ async def cb_check(
     await _ack(query, "Verificando pagamento...")
     payment_id = query.data.split(":", 1)[1]
     order = await db.get_order_by_payment(payment_id)
-    if not order:
+    # Só o dono do pedido verifica/dispara a entrega: payment_id de
+    # outra pessoa não vaza status nem força fulfill alheio.
+    if not order or int(order.get("user_id") or 0) != query.from_user.id:
         await query.message.answer("Pedido não encontrado.")
         return
 
@@ -1384,7 +1401,8 @@ async def cb_check(
     outcome = await handle_payment_update(
         db, gateway, delivery, order, payment_id, config=config
     )
-    if outcome in {"delivered", "already"}:
+    if outcome in {"delivered", "already", "awaiting_id", "active"}:
+        # Entrega/ativação já avisou o cliente na mensagem própria.
         return
     if outcome == "pending":
         await query.message.answer(
@@ -1394,6 +1412,14 @@ async def cb_check(
         await query.message.answer(
             "Pagamento encontrado, mas com valor divergente. "
             "A equipe foi avisada e vai conferir manualmente."
+        )
+    elif outcome in {"failed", "review", "sending", "processing", "reserved"}:
+        # Pagamento confirmado, entrega não concluiu: nunca mandar
+        # gerar/pagar outro pedido.
+        await query.message.answer(
+            "Pagamento confirmado. A entrega está em análise pela "
+            "equipe; não pague de novo. Se precisar, fale com o suporte "
+            f"informando o pedido <code>#{order['id']}</code>."
         )
     else:
         await query.message.answer(

@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import inspect
 import logging
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject
@@ -605,10 +608,19 @@ async def cmd_like2(
                 return
 
         async def _undo_reservation() -> None:
+            # Só falha PROVADA devolve. Timeout/incerto não passa aqui:
+            # o envio pode ter acontecido e devolver liberaria re-disparo
+            # grátis por cima (duplicando likes).
             if vip2_slot_reserved:
                 await db.release_vip2_slot(message.from_user.id)
             if credit_used:
                 await db.refund_like2_credit(message.from_user.id)
+
+        async def _keep_reservation() -> None:
+            # Incerto: crédito fica consumido e o slot VIP2 conta como
+            # usado (24h), igual a um envio concluído.
+            if vip2_slot_reserved:
+                await db.complete_vip2_slot(message.from_user.id)
 
         status_msg = await message.reply("Enviando Like2...", reply_markup=await _add_group_markup(message.bot))
         started_at = time.perf_counter()
@@ -625,13 +637,34 @@ async def cmd_like2(
             message.from_user.id,
             game_id,
         )
+        # Chave determinística da reserva (usuário+ID+dia BRT+acesso):
+        # repetir o comando no mesmo dia cai na mesma chave e a kasane
+        # deduplica em vez de enviar de novo. Kwarg decidido via
+        # inspect ANTES de chamar — except TypeError re-disparava.
+        _chave_like2 = (
+            f"bottg-like2:{message.from_user.id}:{game_id}:"
+            f"{datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()}"
+            f":{access_type}"
+        )
+        _kwargs_like2 = {}
+        try:
+            _params = inspect.signature(
+                kasane500_api.send_paid_likes
+            ).parameters
+            _aceita_chave = "chave_idempotencia" in _params or any(
+                p.kind == p.VAR_KEYWORD for p in _params.values()
+            )
+        except (TypeError, ValueError):
+            _aceita_chave = True
+        if _aceita_chave:
+            _kwargs_like2["chave_idempotencia"] = _chave_like2
         try:
             result = await asyncio.wait_for(
-                kasane500_api.send_paid_likes(game_id),
+                kasane500_api.send_paid_likes(game_id, **_kwargs_like2),
                 timeout=60,
             )
         except asyncio.TimeoutError:
-            await _undo_reservation()
+            await _keep_reservation()
             elapsed = time.perf_counter() - started_at
             logger.error(
                 "LIKE2 timeout externo | acesso=%s user=%s uid=%s elapsed=%.2fs",
@@ -649,7 +682,9 @@ async def cmd_like2(
             )
             return
         except Exception as exc:  # noqa: BLE001
-            await _undo_reservation()
+            # Exceção pode ter vindo depois do despacho: incerto,
+            # não devolve crédito/slot.
+            await _keep_reservation()
             logger.exception("Erro inesperado no /like2 uid=%s", game_id)
             await status_msg.edit_text(
                 "<b>Erro no LIKE2</b>\n\n"
@@ -671,8 +706,15 @@ async def cmd_like2(
 
         data = result.data if isinstance(result.data, dict) else {}
 
-        if not result.ok and data.get("delivery_unknown"):
-            await _undo_reservation()
+        if not result.ok and not data.get("nao_configurado") and (
+            data.get("delivery_unknown")
+            or data.get("probably_sent")
+            or result.status == 0
+            or result.status in (408, 429)
+            or result.status >= 500
+        ):
+            # Incerto: pode ter enviado. Não devolve crédito/slot.
+            await _keep_reservation()
             await status_msg.edit_text(
                 "<b>LIKE2: resposta incompleta</b>\n\n"
                 f"ID: <code>{game_id}</code>\n"

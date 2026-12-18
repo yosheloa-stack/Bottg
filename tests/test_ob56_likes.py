@@ -272,7 +272,7 @@ def test_checkout_like_nao_cria_pedido_e_passe_segue(trava, tmp_path):
 
     like, like2220, vip, passe, saldo = run(cenario())
     assert like is None and like2220 is None and vip is None
-    assert passe is not None  # passe não é like: não bloqueia
+    assert passe is None  # passe legado fora de venda: callback direto não compra
     assert saldo is not None
 
 

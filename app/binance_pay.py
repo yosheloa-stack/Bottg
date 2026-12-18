@@ -216,26 +216,81 @@ async def create_binance_order(
     return order_id, usdt, brl
 
 
-def _match_order(mail: BinanceMail, orders: list[dict]) -> dict | None:
-    candidates = [
+def _amount_candidates(mail: BinanceMail, orders: list[dict]) -> list[dict]:
+    return [
         o
         for o in orders
         if _order_usdt(o) == mail.amount
         and int(o.get("created_at") or 0) - ORDER_CLOCK_SKEW <= mail.date_ts
     ]
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(candidates) > 1:
-        text = normalize_name(f"{mail.payer}\n{mail.text}")
-        named = [
-            o
-            for o in candidates
-            if len(normalize_name(order_meta(o).get("binance_user", ""))) >= 3
-            and normalize_name(order_meta(o).get("binance_user", "")) in text
-        ]
+
+
+def _payer_matches(mail: BinanceMail, order: dict) -> bool:
+    """O pagador do e-mail é o usuário Binance informado no pedido?
+
+    Com pagador identificado no e-mail, o match é contra ele (não
+    contra o texto inteiro). Sem pagador, o nome citado no corpo do
+    e-mail ainda pode desempatar pedidos de mesmo valor.
+    """
+    wanted = normalize_name(str(order_meta(order).get("binance_user") or ""))
+    if len(wanted) < 3:
+        return False
+    payer = normalize_name(mail.payer or "")
+    if len(payer) >= 3:
+        return wanted in payer or payer in wanted
+    return wanted in normalize_name(mail.text or "")
+
+
+def _resolve_mail(
+    mail: BinanceMail,
+    pending: list[dict],
+    recently_closed: list[dict],
+) -> tuple[str, dict | None, list[dict]]:
+    """Decide o destino de um e-mail de recebimento.
+
+    Retorna (decisão, pedido, relacionados):
+    - ``match``: creditar este pedido pendente.
+    - ``late``: pagamento de pedido encerrado recente (48h).
+    - ``ambiguous``: segurar e alertar o dono — valor bate com mais
+      de um pedido (inclui encerrado recente reaproveitando o valor)
+      ou o pagador do e-mail não bate com nenhum pedido desse valor.
+      Nunca creditar no chute.
+    - ``unrelated``: nenhum pedido com esse valor.
+    """
+    cand_pending = _amount_candidates(mail, pending)
+    cand_closed = [
+        o
+        for o in _amount_candidates(mail, recently_closed)
+        # Encerrado recente: criado nas 48h anteriores ao e-mail.
+        if mail.date_ts - int(o.get("created_at") or 0)
+        <= LATE_PAYMENT_WINDOW + ORDER_CLOCK_SKEW
+    ]
+    related = cand_pending + cand_closed
+    if not related:
+        return "unrelated", None, []
+    named = [o for o in related if _payer_matches(mail, o)]
+    if len(normalize_name(mail.payer or "")) >= 3:
+        # Pagador identificado: só credita quem ele confirma, mesmo
+        # havendo um único pendente com o valor.
         if len(named) == 1:
-            return named[0]
-    return None
+            order = named[0]
+            return ("match" if any(order is o for o in cand_pending) else "late"), order, related
+        return "ambiguous", None, named or related
+    if len(named) == 1 and len(related) > 1:
+        order = named[0]
+        return ("match" if any(order is o for o in cand_pending) else "late"), order, related
+    if len(cand_pending) == 1 and not cand_closed:
+        return "match", cand_pending[0], related
+    if not cand_pending and cand_closed:
+        return "late", None, cand_closed
+    # Pendente + encerrado recente com o mesmo valor (ou vários
+    # pendentes): ambíguo sem pagador para desempatar.
+    return "ambiguous", None, related
+
+
+def _match_order(mail: BinanceMail, orders: list[dict]) -> dict | None:
+    decision, order, _related = _resolve_mail(mail, orders, [])
+    return order if decision == "match" else None
 
 
 def _orders_line(orders: list[dict]) -> str:
@@ -288,7 +343,10 @@ async def process_inbox(
         _last_fetch = now
 
         inbox = await fetch_binance_mails(settings.email, settings.password)
-        to_fulfill: list[int] = []
+        # E-mail só é marcado "credited" DEPOIS do fulfill OK (abaixo):
+        # marcar antes perdia o pagamento se a entrega falhasse, pois
+        # o e-mail nunca mais era reprocessado.
+        to_fulfill: list[tuple[BinanceMail, dict]] = []
         for mail in inbox.mails:
             if mail.date_ts < settings.since_ts - ORDER_CLOCK_SKEW:
                 continue
@@ -298,32 +356,29 @@ async def process_inbox(
                 await db.mark_binance_email(mail.key, None, "ignored")
                 continue
 
-            order = _match_order(mail, orders)
-            if order:
-                if await db.mark_binance_email(mail.key, int(order["id"]), "credited"):
-                    orders.remove(order)
-                    to_fulfill.append(int(order["id"]))
-                    logger.info(
-                        "Pagamento USDT confirmado por e-mail | pedido=%s valor=%s",
-                        order["id"],
-                        mail.amount,
-                    )
-                continue
-
-            # Sem pedido pendente casando. Só avisa o dono quando o valor bate
-            # com um pedido do bot; outros recebimentos da conta são ignorados.
-            related = [
-                o
-                for o in await db.recent_binance_orders(
-                    int(mail.date_ts - LATE_PAYMENT_WINDOW)
+            decision, order, related = _resolve_mail(
+                mail, orders, recently_closed
+            )
+            if decision == "match" and order is not None:
+                orders.remove(order)
+                to_fulfill.append((mail, order))
+                logger.info(
+                    "Pagamento USDT confirmado por e-mail | pedido=%s valor=%s",
+                    order["id"],
+                    mail.amount,
                 )
-                if _order_usdt(o) == mail.amount
-                and int(o.get("created_at") or 0) - ORDER_CLOCK_SKEW <= mail.date_ts
-            ]
-            ambiguous = [o for o in related if o["status"] == "pending"]
-            late = [o for o in related if o["status"] in {"expired", "cancelled"}]
-            if ambiguous:
+                continue
+            if decision == "ambiguous":
+                # Segura sem marcar: dentro da carência o quadro pode
+                # se resolver (pedido errado expira/cancela); depois,
+                # marca e alerta o dono com todos os relacionados
+                # (pendentes e encerrados recentes de mesmo valor).
                 if now - mail.date_ts <= UNMATCHED_GRACE:
+                    logger.warning(
+                        "Pagamento USDT ambíguo segurado | valor=%s pedidos=%s",
+                        mail.amount,
+                        [o["id"] for o in related],
+                    )
                     continue
                 if await db.mark_binance_email(mail.key, None, "ambiguous"):
                     await _notify_owners(
@@ -331,11 +386,14 @@ async def process_inbox(
                         config,
                         "<b>Pagamento USDT sem identificação</b>\n"
                         f"Valor: <b>{mail.amount} USDT</b>\n"
-                        f"Pedidos com esse valor: {_orders_line(ambiguous)}\n\n"
-                        "O e-mail não diz quem pagou. Confira na Binance e "
-                        "credite o cliente certo manualmente.",
+                        f"Pedidos com esse valor: {_orders_line(related)}\n\n"
+                        "Não deu para confirmar quem pagou (valor repetido "
+                        "ou pagador diferente do informado). Nada foi "
+                        "creditado. Confira na Binance e credite o "
+                        "cliente certo manualmente.",
                     )
-            elif late:
+            elif decision == "late":
+                late = [order] if order is not None else related
                 if await db.mark_binance_email(mail.key, None, "late"):
                     await _notify_owners(
                         bot,
@@ -349,9 +407,35 @@ async def process_inbox(
             else:
                 await db.mark_binance_email(mail.key, None, "unrelated")
 
-    for order_id in to_fulfill:
-        await delivery.fulfill_order(order_id)
-    return len(to_fulfill)
+    credited = 0
+    for mail, order in to_fulfill:
+        order_id = int(order["id"])
+        try:
+            result = await delivery.fulfill_order(order_id)
+        except Exception:  # noqa: BLE001
+            # Um pedido quebrado não trava os outros nem perde o
+            # e-mail: sem marcar, o próximo poll tenta de novo.
+            logger.exception(
+                "Entrega Binance falhou pedido=%s; e-mail não marcado, "
+                "será reprocessado", order_id,
+            )
+            continue
+        if result is False:
+            logger.warning(
+                "Entrega Binance não concluiu pedido=%s; e-mail não "
+                "marcado como credited", order_id,
+            )
+            continue
+        try:
+            if await db.mark_binance_email(mail.key, order_id, "credited"):
+                credited += 1
+        except Exception:  # noqa: BLE001
+            # Entregue mas não marcado: próximo poll vê o pedido fora
+            # de pendente e não credita de novo.
+            logger.exception(
+                "Falha ao marcar e-mail Binance credited pedido=%s", order_id
+            )
+    return credited
 
 
 async def watch_binance_payments(

@@ -130,17 +130,33 @@ class ApiOrders:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def refund_to_wallet(self, order: dict, reason: str) -> Decimal:
-        amount = Decimal(str(order.get("amount") or 0)).quantize(Decimal("0.01"))
-        cents = int((amount * 100).to_integral_value())
-        new_balance = await self.db.credit_wallet(
+    async def refund_to_wallet_detailed(
+        self, order: dict, reason: str
+    ) -> tuple[Decimal, int, bool]:
+        """Estorna só o RESTANTE (valor menos parcial já estornado),
+        uma vez por finalidade. Retorna (saldo, centavos_creditados,
+        creditado_agora). Retry não duplica nem bloqueia o restante."""
+        remaining = await self.db.order_refund_remaining_cents(order)
+        new_balance, credited = await self.db.credit_wallet_once(
             int(order["user_id"]),
-            cents,
+            remaining,
             order_id=int(order["id"]),
             description=f"Estorno do pedido #{order['id']}",
+            purpose="refund",
         )
-        await self.db.update_order_status(int(order["id"]), "refunded", reason[:1000])
-        return (Decimal(new_balance) / Decimal(100)).quantize(Decimal("0.01"))
+        await self.db.update_order_status(
+            int(order["id"]), "refunded", reason[:1000]
+        )
+        balance = (Decimal(new_balance) / Decimal(100)).quantize(
+            Decimal("0.01")
+        )
+        return balance, (remaining if credited else 0), credited
+
+    async def refund_to_wallet(self, order: dict, reason: str) -> Decimal:
+        balance, _credited_cents, _credited = (
+            await self.refund_to_wallet_detailed(order, reason)
+        )
+        return balance
 
     async def handle_failure(
         self,
@@ -153,14 +169,16 @@ class ApiOrders:
         reason = public_error(result, field=field)
         detail = admin_error(result)
         if failure_is_safe_to_refund(result):
-            balance = await self.refund_to_wallet(order, detail)
+            balance, credited_cents, _credited = (
+                await self.refund_to_wallet_detailed(order, detail)
+            )
             await self._send(
                 order["user_id"],
                 "<b>Não foi possível concluir o seu pedido.</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
                 f"Pedido: <code>#{order['id']}</code>\n"
                 f"{reason}\n\n"
-                f"O valor de <b>R$ {format_price(Decimal(str(order['amount'])))}</b> "
+                f"O valor de <b>R$ {format_price(Decimal(credited_cents) / Decimal(100))}</b> "
                 "foi devolvido ao seu saldo no bot.\n"
                 f"Saldo atual: <b>R$ {format_price(balance)}</b>",
             )
@@ -353,7 +371,11 @@ class ApiOrders:
 
         if remote_status == "REEMBOLSADO":
             if await self.db.transition_order_status(order_id, "processing", "sending"):
-                balance = await self.refund_to_wallet(order, json.dumps(pedido)[:1000])
+                balance, credited_cents, _credited = (
+                    await self.refund_to_wallet_detailed(
+                        order, json.dumps(pedido)[:1000]
+                    )
+                )
                 if notify:
                     await self._send(
                         order["user_id"],
@@ -361,7 +383,7 @@ class ApiOrders:
                         "━━━━━━━━━━━━━━━━━━━━\n"
                         f"Pedido: <code>#{order_id}</code>\n"
                         "Não foi possível concluir a entrega deste pedido.\n\n"
-                        f"O valor de <b>R$ {format_price(Decimal(str(order['amount'])))}</b> "
+                        f"O valor de <b>R$ {format_price(Decimal(credited_cents) / Decimal(100))}</b> "
                         "foi devolvido ao seu saldo no bot.\n"
                         f"Saldo atual: <b>R$ {format_price(balance)}</b>",
                     )

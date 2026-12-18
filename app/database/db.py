@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import os
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -113,15 +115,19 @@ CREATE TABLE IF NOT EXISTS wallet_transactions (
     kind         TEXT NOT NULL,
     order_id     INTEGER,
     description  TEXT,
+    purpose      TEXT,
     created_at   INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_wallet_tx_user
 ON wallet_transactions(user_id, created_at);
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_credit_order
-ON wallet_transactions(order_id)
-WHERE order_id IS NOT NULL AND kind = 'credit';
+-- Idempotência de crédito é POR FINALIDADE (purpose), não por pedido:
+-- recarga (topup), estorno parcial (refund_partial) e estorno do
+-- restante (refund) do mesmo pedido coexistem; repetir a mesma
+-- finalidade não credita de novo. O índice único
+-- idx_wallet_credit_order_purpose é criado em connect(), depois da
+-- migração da coluna em bancos antigos.
 
 CREATE TABLE IF NOT EXISTS resellers (
     user_id      INTEGER PRIMARY KEY,
@@ -373,6 +379,43 @@ class Database:
         self._db = await aiosqlite.connect(self._path)
         self._db.row_factory = aiosqlite.Row
         await self._db.executescript(SCHEMA)
+
+        # Carteira: finalidade do crédito (purpose) + índice por
+        # finalidade. Banco antigo tinha índice único só por pedido,
+        # que bloqueava estorno depois de recarga e o restante depois
+        # de estorno parcial: derruba o antigo e classifica o histórico.
+        async with self._db.execute(
+            "PRAGMA table_info(wallet_transactions)"
+        ) as cur:
+            wallet_columns = {str(row["name"]) for row in await cur.fetchall()}
+        if "purpose" not in wallet_columns:
+            await self._db.execute(
+                "ALTER TABLE wallet_transactions ADD COLUMN purpose TEXT"
+            )
+        await self._db.execute(
+            """
+            UPDATE wallet_transactions
+            SET purpose = CASE
+                WHEN kind != 'credit' THEN kind
+                WHEN description LIKE '%parcial%' THEN 'refund_partial'
+                WHEN description LIKE 'Estorno%' THEN 'refund'
+                WHEN description LIKE 'Recarga%' THEN 'topup'
+                ELSE 'credit'
+            END
+            WHERE purpose IS NULL OR purpose = ''
+            """
+        )
+        await self._db.execute("DROP INDEX IF EXISTS idx_wallet_credit_order")
+        try:
+            await self._db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "idx_wallet_credit_order_purpose "
+                "ON wallet_transactions(order_id, purpose) "
+                "WHERE order_id IS NOT NULL AND kind = 'credit' "
+                "AND purpose IS NOT NULL AND purpose != ''"
+            )
+        except Exception:  # noqa: BLE001 - duplicado legado não trava o boot
+            pass
 
         # Migração leve para bancos já existentes na Square.
         async with self._db.execute(
@@ -760,58 +803,43 @@ class Database:
             "added_by": int(added_by),
         }
 
+    @_serialized
     async def extend_vip(self, user_id: int, days: int, added_by: int) -> dict[str, Any]:
-        """Soma dias ao VIP atual (ou ativa um novo). days=0 deixa permanente."""
+        """Soma dias ao VIP atual (ou ativa um novo). days=0 = permanente.
+
+        Definição única (havia duas; a segunda vencia e transformava
+        0 em 1 dia). VIP já permanente continua permanente.
+        """
         days = max(0, int(days))
-        current = await self.get_vip(user_id)
-        if current is not None and int(current.get("expires_at") or 0) == 0:
-            # Já é permanente: continua permanente.
-            return await self.set_vip(user_id, 0, added_by)
-        if days == 0:
-            return await self.set_vip(user_id, 0, added_by)
-
         now = int(time.time())
-        base = max(now, int(current["expires_at"])) if current else now
-        expires_at = base + days * 86400
-        await self.db.execute(
-            """
-            INSERT INTO vip_users (user_id, expires_at, added_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                expires_at = excluded.expires_at,
-                added_by = excluded.added_by,
-                updated_at = excluded.updated_at
-            """,
-            (int(user_id), expires_at, int(added_by), now, now),
-        )
-        await self.db.commit()
-        return {
-            "user_id": int(user_id),
-            "expires_at": expires_at,
-            "added_by": int(added_by),
-        }
-
-    async def extend_vip(self, user_id: int, days: int, added_by: int) -> dict[str, Any]:
-        """Soma dias ao VIP atual (compra). VIP permanente continua permanente."""
-        current = await self.get_vip(user_id)
-        if current and not int(current.get("expires_at") or 0):
-            return current
-        now = int(time.time())
-        base = max(now, int(current["expires_at"])) if current else now
-        expires_at = base + max(1, int(days)) * 86400
-
-        await self.db.execute(
-            """
-            INSERT INTO vip_users (user_id, expires_at, added_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                expires_at = excluded.expires_at,
-                added_by = excluded.added_by,
-                updated_at = excluded.updated_at
-            """,
-            (int(user_id), expires_at, int(added_by), now, now),
-        )
-        await self.db.commit()
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT expires_at FROM vip_users WHERE user_id = ?",
+                (int(user_id),),
+            ) as cur:
+                row = await cur.fetchone()
+            current = int(row["expires_at"]) if row else None
+            if days == 0 or current == 0:
+                expires_at = 0
+            else:
+                base = current if current and current > now else now
+                expires_at = base + days * 86400
+            await self.db.execute(
+                """
+                INSERT INTO vip_users (user_id, expires_at, added_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    expires_at = excluded.expires_at,
+                    added_by = excluded.added_by,
+                    updated_at = excluded.updated_at
+                """,
+                (int(user_id), expires_at, int(added_by), now, now),
+            )
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
         return {
             "user_id": int(user_id),
             "expires_at": expires_at,
@@ -973,6 +1001,7 @@ class Database:
             await self.db.rollback()
             raise
 
+    @_serialized
     async def complete_vip2_slot(self, user_id: int) -> None:
         now = int(time.time())
         await self.db.execute(
@@ -987,6 +1016,7 @@ class Database:
         )
         await self.db.commit()
 
+    @_serialized
     async def release_vip2_slot(self, user_id: int) -> None:
         await self.db.execute(
             "UPDATE vip2_cooldowns SET lock_until = 0 WHERE user_id = ?",
@@ -1543,30 +1573,61 @@ class Database:
             row = await cur.fetchone()
         return int(row["balance_cents"]) if row else 0
 
+    @staticmethod
+    def _credit_purpose(purpose: str | None, description: str) -> str:
+        """Finalidade do crédito; chamador antigo sem purpose é classificado
+        pela descrição (estorno parcial x estorno x recarga)."""
+        purpose = str(purpose or "").strip().lower()
+        if purpose:
+            return purpose[:60]
+        text = str(description or "").lower()
+        if "parcial" in text:
+            return "refund_partial"
+        if text.startswith("estorno") or "reembolso" in text:
+            return "refund"
+        if text.startswith("recarga"):
+            return "topup"
+        return "credit"
+
     @_serialized
-    async def credit_wallet(
+    async def credit_wallet_once(
         self,
         user_id: int,
         amount_cents: int,
         *,
         order_id: int | None = None,
         description: str = "",
-    ) -> int:
+        purpose: str | None = None,
+    ) -> tuple[int, bool]:
+        """Crédito idempotente POR FINALIDADE no pedido.
+
+        Retorna (saldo_centavos, creditado_agora). Repetir a mesma
+        finalidade (ex.: retry do estorno) não credita de novo;
+        finalidade diferente do mesmo pedido credita (recarga depois
+        não bloqueia estorno; estorno parcial não bloqueia o restante,
+        que usa purpose='refund'). Sem order_id não há idempotência
+        (crédito manual/seed). Valor 0 não grava lançamento, para não
+        bloquear um crédito real posterior da mesma finalidade.
+        """
         amount_cents = max(0, int(amount_cents))
+        purpose = self._credit_purpose(purpose, description)
         now = int(time.time())
         await self._begin()
         try:
             if order_id is not None:
                 async with self.db.execute(
-                    "SELECT 1 FROM wallet_transactions "
-                    "WHERE order_id = ? AND kind = 'credit' LIMIT 1",
-                    (int(order_id),),
+                    "SELECT user_id FROM wallet_transactions "
+                    "WHERE order_id = ? AND kind = 'credit' AND purpose = ? "
+                    "LIMIT 1",
+                    (int(order_id), purpose),
                 ) as cur:
                     already = await cur.fetchone()
                 if already:
                     await self.db.commit()
-                    return await self.get_balance_cents(user_id)
-
+                    return await self.get_balance_cents(user_id), False
+            if amount_cents == 0:
+                await self.db.commit()
+                return await self.get_balance_cents(user_id), False
             await self.db.execute(
                 """
                 INSERT INTO wallets (user_id, balance_cents, updated_at)
@@ -1580,16 +1641,184 @@ class Database:
             await self.db.execute(
                 """
                 INSERT INTO wallet_transactions
-                    (user_id, amount_cents, kind, order_id, description, created_at)
-                VALUES (?, ?, 'credit', ?, ?, ?)
+                    (user_id, amount_cents, kind, order_id, description,
+                     purpose, created_at)
+                VALUES (?, ?, 'credit', ?, ?, ?, ?)
                 """,
-                (int(user_id), amount_cents, order_id, description, now),
+                (
+                    int(user_id), amount_cents, order_id, description,
+                    purpose, now,
+                ),
             )
             await self.db.commit()
         except Exception:
             await self.db.rollback()
             raise
-        return await self.get_balance_cents(user_id)
+        return await self.get_balance_cents(user_id), True
+
+    async def credit_wallet(
+        self,
+        user_id: int,
+        amount_cents: int,
+        *,
+        order_id: int | None = None,
+        description: str = "",
+        purpose: str | None = None,
+    ) -> int:
+        """Compatível com chamadores antigos: retorna só o saldo."""
+        balance, _credited = await self.credit_wallet_once(
+            user_id,
+            amount_cents,
+            order_id=order_id,
+            description=description,
+            purpose=purpose,
+        )
+        return balance
+
+    async def wallet_credit_total_cents(
+        self, order_id: int, purposes: tuple[str, ...]
+    ) -> int:
+        """Total já creditado no pedido nas finalidades dadas."""
+        if not purposes:
+            return 0
+        marks = ",".join("?" for _ in purposes)
+        async with self.db.execute(
+            "SELECT COALESCE(SUM(amount_cents), 0) AS total "
+            "FROM wallet_transactions WHERE order_id = ? "
+            f"AND kind = 'credit' AND purpose IN ({marks})",
+            (int(order_id), *purposes),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row["total"] or 0) if row else 0
+
+    @staticmethod
+    def order_amount_cents(order: dict[str, Any]) -> int:
+        try:
+            amount = Decimal(str(order.get("amount") or 0)).quantize(
+                Decimal("0.01")
+            )
+        except (InvalidOperation, ValueError):
+            return 0
+        return max(0, int((amount * 100).to_integral_value()))
+
+    async def order_refunded_cents(self, order_id: int) -> int:
+        """Já estornado ao saldo neste pedido (parcial + restante)."""
+        return await self.wallet_credit_total_cents(
+            int(order_id), ("refund", "refund_partial")
+        )
+
+    async def order_refund_remaining_cents(
+        self, order: dict[str, Any]
+    ) -> int:
+        """Restante estornável: valor do pedido menos o já estornado."""
+        refunded = await self.order_refunded_cents(int(order["id"]))
+        return max(0, self.order_amount_cents(order) - refunded)
+
+    async def order_payment_proof(
+        self, order: dict[str, Any]
+    ) -> str | None:
+        """Prova de pagamento/débito do pedido, ou None.
+
+        Status sozinho não prova (failed/review podem nascer de saldo
+        insuficiente ou erro antes de cobrar). Vale: débito de saldo
+        lançado, pagamento registrado (não o marcador pendente),
+        e-mail Binance creditado, ou pagamento externo com
+        payment_id em status pós-pagamento.
+        """
+        order_id = int(order["id"])
+        async with self.db.execute(
+            "SELECT 1 FROM wallet_transactions WHERE order_id = ? "
+            "AND kind = 'debit' AND amount_cents < 0 LIMIT 1",
+            (order_id,),
+        ) as cur:
+            if await cur.fetchone():
+                return "debito_saldo"
+        async with self.db.execute(
+            "SELECT 1 FROM payments WHERE order_id = ? "
+            "AND method != 'pending' LIMIT 1",
+            (order_id,),
+        ) as cur:
+            if await cur.fetchone():
+                return "pagamento_registrado"
+        async with self.db.execute(
+            "SELECT 1 FROM binance_emails WHERE order_id = ? "
+            "AND result = 'credited' LIMIT 1",
+            (order_id,),
+        ) as cur:
+            if await cur.fetchone():
+                return "binance"
+        paid_with = str(order.get("paid_with") or "pix").lower()
+        status = str(order.get("status") or "")
+        if (
+            paid_with in {"pix", "binance", "manual"}
+            and str(order.get("payment_id") or "").strip()
+            and status in {
+                "paid", "awaiting_id", "processing", "review",
+                "failed", "partial", "active", "sending", "delivered",
+            }
+        ):
+            return "pagamento_externo"
+        return None
+
+    async def order_refund_block_reason(
+        self, order: dict[str, Any]
+    ) -> str | None:
+        """Motivo para NÃO estornar manualmente, ou None se pode.
+
+        Assinatura ativa/envio em andamento nunca estorna por aqui
+        (não cancela assinatura no escuro): remover ID é o caminho
+        com estorno dos dias restantes.
+        """
+        status = str(order.get("status") or "")
+        reasons = {
+            "refunded": "pedido já estornado",
+            "delivered": "pedido já entregue",
+            "pending": "pedido ainda não pago (pendente)",
+            "expired": "pedido expirado sem pagamento confirmado",
+            "cancelled": "pedido cancelado",
+            "active": (
+                "assinatura ativa: estorno por aqui não cancela a "
+                "assinatura; use remover ID (estorna os dias restantes)"
+            ),
+            "sending": (
+                "envio em andamento: aguarde terminar ou cair em "
+                "análise antes de estornar"
+            ),
+            "processing": (
+                "pedido aguardando entrega: aguarde concluir ou cair "
+                "em análise antes de estornar"
+            ),
+            "reserved": (
+                "envio reservado: aguarde a rodada antes de estornar"
+            ),
+        }
+        if status in reasons:
+            return reasons[status]
+        if status not in {"paid", "awaiting_id", "review", "failed", "partial"}:
+            return f"status {status or '?'} não permite estorno manual"
+        async with self.db.execute(
+            "SELECT 1 FROM ffhub_autolike_subscriptions "
+            "WHERE order_id = ? AND status = 'active' LIMIT 1",
+            (int(order["id"]),),
+        ) as cur:
+            if await cur.fetchone():
+                return reasons["active"]
+        if await self.order_payment_proof(order) is None:
+            return (
+                "sem prova de pagamento/débito neste pedido "
+                "(nenhum débito de saldo nem pagamento confirmado); "
+                "nada foi cobrado, então nada a estornar"
+            )
+        if str(order.get("product_code") or "") == "balance_topup":
+            credited = await self.wallet_credit_total_cents(
+                int(order["id"]), ("topup",)
+            )
+            if credited > 0:
+                return (
+                    "recarga já creditada no saldo; estornar de novo "
+                    "creditaria em dobro"
+                )
+        return None
 
     @_serialized
     async def spend_wallet(
@@ -1628,8 +1857,9 @@ class Database:
             await self.db.execute(
                 """
                 INSERT INTO wallet_transactions
-                    (user_id, amount_cents, kind, order_id, description, created_at)
-                VALUES (?, ?, 'debit', ?, ?, ?)
+                    (user_id, amount_cents, kind, order_id, description,
+                     purpose, created_at)
+                VALUES (?, ?, 'debit', ?, ?, 'purchase', ?)
                 """,
                 (int(user_id), -amount_cents, order_id, description, now),
             )
@@ -1688,8 +1918,9 @@ class Database:
             await self.db.execute(
                 """
                 INSERT INTO wallet_transactions
-                    (user_id, amount_cents, kind, order_id, description, created_at)
-                VALUES (?, ?, 'debit', ?, ?, ?)
+                    (user_id, amount_cents, kind, order_id, description,
+                     purpose, created_at)
+                VALUES (?, ?, 'debit', ?, ?, 'purchase', ?)
                 """,
                 (int(user_id), -amount_cents, int(order_id), description, now),
             )
@@ -1736,31 +1967,80 @@ class Database:
         return int(row["c"]) if row else 0
 
     # ----- Aluguel do bot -----
+    @_serialized
     async def create_bot_rental(
         self,
         order_id: int,
         user_id: int,
         days: int = 30,
     ) -> int:
+        """Cria a licença uma vez por pedido, já com o registro do
+        pagamento (marcador pendente) na mesma transação: crash entre
+        criar e registrar não perde o registro nem cria outra licença;
+        record_payment depois só completa o marcador."""
         now = int(time.time())
-        expires = now + max(1, int(days)) * 86400
-        cur = await self.db.execute(
-            """
-            INSERT OR IGNORE INTO bot_rentals
-                (order_id, user_id, status, starts_at, expires_at, created_at, updated_at)
-            VALUES (?, ?, 'awaiting_group', ?, ?, ?, ?)
-            """,
-            (int(order_id), int(user_id), now, expires, now, now),
-        )
-        await self.db.commit()
-        if cur.lastrowid:
-            return int(cur.lastrowid)
+        days = max(1, int(days))
+        expires = now + days * 86400
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT id FROM bot_rentals WHERE order_id = ?",
+                (int(order_id),),
+            ) as q:
+                row = await q.fetchone()
+            if row:
+                await self.db.commit()
+                return int(row["id"])
+            cur = await self.db.execute(
+                """
+                INSERT INTO bot_rentals
+                    (order_id, user_id, status, starts_at, expires_at,
+                     created_at, updated_at)
+                VALUES (?, ?, 'awaiting_group', ?, ?, ?, ?)
+                """,
+                (int(order_id), int(user_id), now, expires, now, now),
+            )
+            rental_id = int(cur.lastrowid)
+            await self._insert_pending_payment(
+                "rental", int(user_id), days=days, expires_at=expires,
+                order_id=int(order_id), ref_id=rental_id,
+            )
+            await self.db.commit()
+            return rental_id
+        except Exception:
+            await self.db.rollback()
+            raise
+
+    async def _insert_pending_payment(
+        self, kind: str, user_id: int, *, days: int, expires_at: int,
+        order_id: int | None = None, ref_id: int | None = None,
+        created_by: int | None = None,
+    ) -> None:
+        """Marcador de registro gravado JUNTO da extensão (mesma
+        transação). record_payment completa valor/método depois;
+        se cair no meio, o marcador prova que já estendeu e o retry
+        não soma de novo. Não conta como prova de pagamento."""
         async with self.db.execute(
-            "SELECT id FROM bot_rentals WHERE order_id = ?",
-            (int(order_id),),
-        ) as q:
-            row = await q.fetchone()
-        return int(row["id"]) if row else 0
+            "SELECT username, first_name FROM users WHERE user_id = ?",
+            (int(user_id),),
+        ) as cur:
+            user = await cur.fetchone()
+        await self.db.execute(
+            """
+            INSERT OR IGNORE INTO payments
+                (kind, user_id, username, first_name, amount_cents, days,
+                 expires_at, method, order_id, ref_id, note, created_by,
+                 created_at)
+            VALUES (?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?)
+            """,
+            (
+                kind, int(user_id),
+                user["username"] if user else None,
+                user["first_name"] if user else None,
+                max(0, int(days)), int(expires_at), order_id, ref_id,
+                "registro pendente", created_by, int(time.time()),
+            ),
+        )
 
     async def get_bot_rental(self, rental_id: int) -> Optional[dict[str, Any]]:
         async with self.db.execute(
@@ -1790,20 +2070,49 @@ class Database:
         await self.db.commit()
         return bool(cur.rowcount)
 
+    @_serialized
     async def extend_bot_rental(self, rental_id: int, days: int) -> Optional[int]:
-        """Renova uma licença somando dias à validade (ou a partir de agora)."""
-        rental = await self.get_bot_rental(rental_id)
-        if not rental:
-            return None
+        """Renova somando dias, com marcador de registro na mesma
+        transação. Retry depois de crash (marcador pendente da mesma
+        licença/dias) devolve a validade já estendida, sem somar de
+        novo; record_payment completa o marcador."""
+        days = max(1, int(days))
         now = int(time.time())
-        base = max(now, int(rental["expires_at"]))
-        expires_at = base + max(1, int(days)) * 86400
-        await self.db.execute(
-            "UPDATE bot_rentals SET expires_at = ?, updated_at = ? WHERE id = ?",
-            (expires_at, now, int(rental_id)),
-        )
-        await self.db.commit()
-        return expires_at
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT * FROM bot_rentals WHERE id = ?", (int(rental_id),)
+            ) as cur:
+                rental = await cur.fetchone()
+            if not rental:
+                await self.db.rollback()
+                return None
+            async with self.db.execute(
+                "SELECT expires_at FROM payments WHERE kind = 'rental' "
+                "AND ref_id = ? AND days = ? AND method = 'pending' "
+                "AND order_id IS NULL ORDER BY id DESC LIMIT 1",
+                (int(rental_id), days),
+            ) as cur:
+                pending = await cur.fetchone()
+            if pending:
+                await self.db.commit()
+                return int(pending["expires_at"])
+            base = max(now, int(rental["expires_at"]))
+            expires_at = base + days * 86400
+            await self.db.execute(
+                "UPDATE bot_rentals SET expires_at = ?, updated_at = ? "
+                "WHERE id = ?",
+                (expires_at, now, int(rental_id)),
+            )
+            await self._insert_pending_payment(
+                "rental", int(rental["user_id"]), days=days,
+                expires_at=expires_at, ref_id=int(rental_id),
+            )
+            await self.db.commit()
+            return expires_at
+        except Exception:
+            await self.db.rollback()
+            raise
 
     async def active_rental_for_chat(self, chat_id: int) -> Optional[dict[str, Any]]:
         now = int(time.time())
@@ -1819,41 +2128,268 @@ class Database:
         return dict(row) if row else None
 
     # ----- Controle de pagamentos (VIP, VIP2 e aluguel) -----
+    @_serialized
     async def extend_vip_access(
         self, kind: str, user_id: int, days: int, added_by: int
     ) -> int:
         """Ativa ou renova VIP/VIP2 somando os dias à validade atual.
 
-        days=0 deixa permanente. Retorna o novo expires_at (0 = permanente).
+        days=0 deixa permanente. Retorna o novo expires_at
+        (0 = permanente). O marcador de registro nasce na mesma
+        transação da extensão: crash antes do record_payment não
+        faz o retry somar os dias de novo.
         """
         table = {"vip": "vip_users", "vip2": "vip2_users"}[kind]
         now = int(time.time())
         days = max(0, int(days))
-        async with self.db.execute(
-            f"SELECT expires_at FROM {table} WHERE user_id = ?",
-            (int(user_id),),
-        ) as cur:
-            row = await cur.fetchone()
-        current = int(row["expires_at"]) if row else None
-        if days == 0 or current == 0:
-            expires_at = 0
-        else:
-            base = current if current and current > now else now
-            expires_at = base + days * 86400
-        await self.db.execute(
-            f"""
-            INSERT INTO {table} (user_id, expires_at, added_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                expires_at = excluded.expires_at,
-                added_by = excluded.added_by,
-                updated_at = excluded.updated_at
-            """,
-            (int(user_id), expires_at, int(added_by), now, now),
-        )
-        await self.db.commit()
-        return expires_at
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT expires_at FROM payments WHERE kind = ? "
+                "AND user_id = ? AND days = ? AND method = 'pending' "
+                "AND order_id IS NULL ORDER BY id DESC LIMIT 1",
+                (kind, int(user_id), days),
+            ) as cur:
+                pending = await cur.fetchone()
+            if pending:
+                await self.db.commit()
+                return int(pending["expires_at"])
+            async with self.db.execute(
+                f"SELECT expires_at FROM {table} WHERE user_id = ?",
+                (int(user_id),),
+            ) as cur:
+                row = await cur.fetchone()
+            current = int(row["expires_at"]) if row else None
+            if days == 0 or current == 0:
+                expires_at = 0
+            else:
+                base = current if current and current > now else now
+                expires_at = base + days * 86400
+            await self.db.execute(
+                f"""
+                INSERT INTO {table}
+                    (user_id, expires_at, added_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    expires_at = excluded.expires_at,
+                    added_by = excluded.added_by,
+                    updated_at = excluded.updated_at
+                """,
+                (int(user_id), expires_at, int(added_by), now, now),
+            )
+            await self._insert_pending_payment(
+                kind, int(user_id), days=days, expires_at=expires_at,
+                created_by=int(added_by),
+            )
+            await self.db.commit()
+            return expires_at
+        except Exception:
+            await self.db.rollback()
+            raise
 
+    @_serialized
+    async def activate_vip_for_order(
+        self, order_id: int, user_id: int, days: int, amount_cents: int,
+        *, method: str = "pix", added_by: int | None = None,
+    ) -> dict[str, Any]:
+        """VIP de pedido pago: extensão + registro + pedido entregue
+        numa transação só. Retry/crash nunca soma os dias de novo.
+        Retorna {expires_at, already}."""
+        days = max(0, int(days))
+        now = int(time.time())
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT status FROM orders WHERE id = ?", (int(order_id),)
+            ) as cur:
+                order = await cur.fetchone()
+            if order and str(order["status"]) in {"refunded", "cancelled"}:
+                await self.db.rollback()
+                raise ValueError("pedido estornado/cancelado não ativa VIP")
+            async with self.db.execute(
+                "SELECT * FROM payments WHERE order_id = ? "
+                "ORDER BY id ASC LIMIT 1",
+                (int(order_id),),
+            ) as cur:
+                payment = await cur.fetchone()
+            if payment and str(payment["method"]) != "pending":
+                await self.db.execute(
+                    "UPDATE orders SET status = 'delivered', "
+                    "updated_at = ? WHERE id = ? AND status != 'refunded'",
+                    (now, int(order_id)),
+                )
+                await self.db.commit()
+                return {
+                    "expires_at": int(payment["expires_at"] or 0),
+                    "already": True,
+                }
+            async with self.db.execute(
+                "SELECT expires_at FROM vip_users WHERE user_id = ?",
+                (int(user_id),),
+            ) as cur:
+                row = await cur.fetchone()
+            current = int(row["expires_at"]) if row else None
+            if days == 0 or current == 0:
+                expires_at = 0
+            else:
+                base = current if current and current > now else now
+                expires_at = base + days * 86400
+            await self.db.execute(
+                """
+                INSERT INTO vip_users
+                    (user_id, expires_at, added_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    expires_at = excluded.expires_at,
+                    added_by = excluded.added_by,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(user_id), expires_at,
+                    int(added_by if added_by is not None else user_id),
+                    now, now,
+                ),
+            )
+            async with self.db.execute(
+                "SELECT username, first_name FROM users WHERE user_id = ?",
+                (int(user_id),),
+            ) as cur:
+                user = await cur.fetchone()
+            if payment:  # marcador pendente: completa, sem duplicar
+                await self.db.execute(
+                    "UPDATE payments SET amount_cents = ?, days = ?, "
+                    "expires_at = ?, method = ?, note = NULL "
+                    "WHERE id = ?",
+                    (
+                        int(amount_cents), days, expires_at, method,
+                        int(payment["id"]),
+                    ),
+                )
+            else:
+                await self.db.execute(
+                    """
+                    INSERT INTO payments
+                        (kind, user_id, username, first_name, amount_cents,
+                         days, expires_at, method, order_id, created_at)
+                    VALUES ('vip', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(user_id),
+                        user["username"] if user else None,
+                        user["first_name"] if user else None,
+                        int(amount_cents), days, expires_at, method,
+                        int(order_id), now,
+                    ),
+                )
+            await self.db.execute(
+                "UPDATE orders SET status = 'delivered', updated_at = ? "
+                "WHERE id = ?",
+                (now, int(order_id)),
+            )
+            await self.db.commit()
+            return {"expires_at": expires_at, "already": False}
+        except Exception:
+            await self.db.rollback()
+            raise
+
+    @_serialized
+    async def activate_rental_for_order(
+        self, order_id: int, user_id: int, days: int, amount_cents: int,
+        *, method: str = "pix",
+    ) -> dict[str, Any]:
+        """Aluguel de pedido pago: licença + registro + pedido
+        entregue numa transação só. Retry devolve a mesma licença.
+        Retorna {rental_id, expires_at, already}."""
+        days = max(1, int(days))
+        now = int(time.time())
+        await self._begin()
+        try:
+            async with self.db.execute(
+                "SELECT status FROM orders WHERE id = ?", (int(order_id),)
+            ) as cur:
+                order = await cur.fetchone()
+            if order and str(order["status"]) in {"refunded", "cancelled"}:
+                await self.db.rollback()
+                raise ValueError("pedido estornado/cancelado não cria aluguel")
+            async with self.db.execute(
+                "SELECT * FROM bot_rentals WHERE order_id = ?",
+                (int(order_id),),
+            ) as cur:
+                rental = await cur.fetchone()
+            async with self.db.execute(
+                "SELECT * FROM payments WHERE order_id = ? "
+                "ORDER BY id ASC LIMIT 1",
+                (int(order_id),),
+            ) as cur:
+                payment = await cur.fetchone()
+            if rental:
+                rental_id = int(rental["id"])
+                expires_at = int(rental["expires_at"])
+                already = bool(
+                    payment and str(payment["method"]) != "pending"
+                )
+            else:
+                expires_at = now + days * 86400
+                cur = await self.db.execute(
+                    """
+                    INSERT INTO bot_rentals
+                        (order_id, user_id, status, starts_at, expires_at,
+                         created_at, updated_at)
+                    VALUES (?, ?, 'awaiting_group', ?, ?, ?, ?)
+                    """,
+                    (int(order_id), int(user_id), now, expires_at, now, now),
+                )
+                rental_id = int(cur.lastrowid)
+                already = False
+            if payment and str(payment["method"]) == "pending":
+                await self.db.execute(
+                    "UPDATE payments SET amount_cents = ?, days = ?, "
+                    "expires_at = ?, method = ?, ref_id = ?, note = NULL "
+                    "WHERE id = ?",
+                    (
+                        int(amount_cents), days, expires_at, method,
+                        rental_id, int(payment["id"]),
+                    ),
+                )
+            elif not payment:
+                async with self.db.execute(
+                    "SELECT username, first_name FROM users "
+                    "WHERE user_id = ?",
+                    (int(user_id),),
+                ) as cur:
+                    user = await cur.fetchone()
+                await self.db.execute(
+                    """
+                    INSERT INTO payments
+                        (kind, user_id, username, first_name, amount_cents,
+                         days, expires_at, method, order_id, ref_id,
+                         created_at)
+                    VALUES ('rental', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(user_id),
+                        user["username"] if user else None,
+                        user["first_name"] if user else None,
+                        int(amount_cents), days, expires_at, method,
+                        int(order_id), rental_id, now,
+                    ),
+                )
+            await self.db.execute(
+                "UPDATE orders SET status = 'delivered', updated_at = ? "
+                "WHERE id = ?",
+                (now, int(order_id)),
+            )
+            await self.db.commit()
+            return {
+                "rental_id": rental_id,
+                "expires_at": expires_at,
+                "already": already,
+            }
+        except Exception:
+            await self.db.rollback()
+            raise
+
+    @_serialized
     async def record_payment(
         self,
         kind: str,
@@ -1868,32 +2404,77 @@ class Database:
         note: str | None = None,
         created_by: int | None = None,
     ) -> int:
-        user = await self.get_user(int(user_id)) or {}
-        cur = await self.db.execute(
-            """
-            INSERT OR IGNORE INTO payments
-                (kind, user_id, username, first_name, amount_cents, days,
-                 expires_at, method, order_id, ref_id, note, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                kind,
-                int(user_id),
-                user.get("username"),
-                user.get("first_name"),
-                int(amount_cents),
-                max(0, int(days)),
-                int(expires_at),
-                method,
-                order_id,
-                ref_id,
-                note,
-                created_by,
-                int(time.time()),
-            ),
-        )
-        await self.db.commit()
-        return int(cur.lastrowid or 0)
+        """Registra o pagamento completando o marcador pendente que
+        nasceu junto da extensão (mesma transação), quando existe;
+        senão insere. Pedido já registrado devolve o id existente."""
+        await self._begin()
+        try:
+            pending = None
+            if order_id is not None:
+                async with self.db.execute(
+                    "SELECT * FROM payments WHERE order_id = ? "
+                    "ORDER BY id ASC LIMIT 1",
+                    (int(order_id),),
+                ) as cur:
+                    row = await cur.fetchone()
+                if row and str(row["method"]) != "pending":
+                    await self.db.commit()
+                    return int(row["id"])
+                pending = row
+            if pending is None:
+                # Marcador da extensão manual: mesma finalidade/dias e
+                # a validade que a extensão retornou.
+                async with self.db.execute(
+                    "SELECT * FROM payments WHERE kind = ? AND user_id = ? "
+                    "AND days = ? AND expires_at = ? "
+                    "AND method = 'pending' AND order_id IS NULL "
+                    "AND (? IS NULL OR ref_id = ?) "
+                    "ORDER BY id DESC LIMIT 1",
+                    (
+                        kind, int(user_id), max(0, int(days)),
+                        int(expires_at), ref_id, ref_id,
+                    ),
+                ) as cur:
+                    pending = await cur.fetchone()
+            if pending is not None:
+                await self.db.execute(
+                    "UPDATE payments SET amount_cents = ?, method = ?, "
+                    "ref_id = COALESCE(?, ref_id), note = ?, "
+                    "created_by = COALESCE(?, created_by) WHERE id = ?",
+                    (
+                        int(amount_cents), method, ref_id, note,
+                        created_by, int(pending["id"]),
+                    ),
+                )
+                await self.db.commit()
+                return int(pending["id"])
+            async with self.db.execute(
+                "SELECT username, first_name FROM users WHERE user_id = ?",
+                (int(user_id),),
+            ) as cur:
+                user = await cur.fetchone()
+            cur = await self.db.execute(
+                """
+                INSERT OR IGNORE INTO payments
+                    (kind, user_id, username, first_name, amount_cents,
+                     days, expires_at, method, order_id, ref_id, note,
+                     created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    kind, int(user_id),
+                    user["username"] if user else None,
+                    user["first_name"] if user else None,
+                    int(amount_cents), max(0, int(days)),
+                    int(expires_at), method, order_id, ref_id, note,
+                    created_by, int(time.time()),
+                ),
+            )
+            await self.db.commit()
+            return int(cur.lastrowid or 0)
+        except Exception:
+            await self.db.rollback()
+            raise
 
     async def record_payment_event(
         self, order_id: int, event: str, detail: str = ""
@@ -1912,6 +2493,7 @@ class Database:
         async with self.db.execute(
             "SELECT * FROM payments WHERE kind = ? AND user_id = ? "
             "AND amount_cents = ? AND days = ? AND note = ? "
+            "AND method != 'pending' "
             "ORDER BY id DESC LIMIT 1",
             (str(kind), int(user_id), int(amount_cents), int(days), note),
         ) as cur:
@@ -1963,7 +2545,8 @@ class Database:
     async def payment_totals(self, since_ts: int = 0) -> dict[str, dict[str, int]]:
         async with self.db.execute(
             "SELECT kind, COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS total "
-            "FROM payments WHERE created_at >= ? GROUP BY kind",
+            "FROM payments WHERE created_at >= ? AND method != 'pending' "
+            "GROUP BY kind",
             (int(since_ts),),
         ) as cur:
             rows = await cur.fetchall()
@@ -1981,6 +2564,7 @@ class Database:
                    GROUP_CONCAT(DISTINCT p.kind) AS kinds
             FROM payments p
             LEFT JOIN users u ON u.user_id = p.user_id
+            WHERE p.method != 'pending'
             GROUP BY p.user_id
             ORDER BY last_at DESC
             LIMIT ?
@@ -2665,8 +3249,9 @@ class Database:
                 )
                 await self.db.execute(
                     "INSERT INTO wallet_transactions (user_id, amount_cents, "
-                    "kind, order_id, description, created_at) "
-                    "VALUES (?, ?, 'autolike_refund', NULL, ?, ?)",
+                    "kind, order_id, description, purpose, created_at) "
+                    "VALUES (?, ?, 'autolike_refund', NULL, ?, "
+                    "'autolike_refund', ?)",
                     (
                         int(sub["user_id"]), refund_cents,
                         f"Estorno Auto Like {sub.get('provider') or ''} "
@@ -3102,8 +3687,9 @@ class Database:
             await self.db.execute(
                 """
                 INSERT INTO wallet_transactions
-                    (user_id, amount_cents, kind, order_id, description, created_at)
-                VALUES (?, ?, 'gift_card', NULL, ?, ?)
+                    (user_id, amount_cents, kind, order_id, description,
+                     purpose, created_at)
+                VALUES (?, ?, 'gift_card', NULL, ?, 'gift_card', ?)
                 """,
                 (user_id, amount_cents, f"Gift Card {code}", now),
             )
@@ -3177,7 +3763,16 @@ class Database:
         }
 
     # ----- Configurações privadas do dono -----
+    # Token do Mercado Pago: nunca grava no banco (só env do servidor)
+    # e, se existir valor antigo no banco, a env vence na leitura —
+    # inclusive no private_setting do boot, que lê all_owner_settings.
+    MP_TOKEN_SETTING = "MERCADOPAGO_ACCESS_TOKEN"
+
     async def get_owner_setting(self, key: str) -> str | None:
+        if key == self.MP_TOKEN_SETTING:
+            env_value = (os.getenv(self.MP_TOKEN_SETTING) or "").strip()
+            if env_value:
+                return env_value
         async with self.db.execute(
             "SELECT value FROM owner_settings WHERE key = ?", (key,)
         ) as cur:
@@ -3185,6 +3780,12 @@ class Database:
         return str(row["value"]) if row else None
 
     async def set_owner_setting(self, key: str, value: str) -> None:
+        if key == self.MP_TOKEN_SETTING and str(value or "").strip():
+            raise ValueError(
+                "Token do Mercado Pago não é salvo no banco: defina "
+                "MERCADOPAGO_ACCESS_TOKEN nas variáveis de ambiente "
+                "do servidor e reinicie."
+            )
         await self.db.execute(
             """
             INSERT INTO owner_settings (key, value, updated_at)
@@ -3202,7 +3803,12 @@ class Database:
             "SELECT key, value FROM owner_settings"
         ) as cur:
             rows = await cur.fetchall()
-        return {str(r["key"]): str(r["value"]) for r in rows}
+        settings = {str(r["key"]): str(r["value"]) for r in rows}
+        env_token = (os.getenv(self.MP_TOKEN_SETTING) or "").strip()
+        if env_token:
+            # Env vence o banco (private_setting do boot lê daqui).
+            settings[self.MP_TOKEN_SETTING] = env_token
+        return settings
 
     # ----- Product settings (preço / estoque geridos pelo admin) -----
     async def init_product_settings(self, products: dict) -> None:

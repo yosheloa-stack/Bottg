@@ -135,7 +135,7 @@ async def ask_binance_user_for_plan(
     await message.answer(
         "<b>PAGAMENTO EM USDT</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"Produto: <b>{description}</b>\n"
+        f"Produto: <b>{html.escape(str(description))}</b>\n"
         f"Valor fixo: <b>{_usdt(usdt)} USDT</b>\n\n"
         + ASK_USER
     )
@@ -170,7 +170,7 @@ async def topup_user(message: Message, state: FSMContext, db: Database) -> None:
             plan_days=int(data.get("plan_days") or 0),
             extra_metadata=_json.loads(data.get("plan_metadata") or "{}"),
         )
-        detail_line = f"Produto: <b>{data.get('plan_description') or ''}</b>\n"
+        detail_line = f"Produto: <b>{html.escape(str(data.get('plan_description') or ''))}</b>\n"
     else:
         order_id, usdt, brl = await bp.create_binance_order(
             db,
@@ -239,6 +239,9 @@ async def _own_order(query: CallbackQuery, db: Database) -> dict | None:
     return order
 
 
+_usdtchk_last: dict[int, float] = {}
+
+
 @router.callback_query(F.data.startswith("usdtchk:"))
 async def topup_check(
     query: CallbackQuery,
@@ -257,6 +260,11 @@ async def topup_check(
     if order["status"] != "pending":
         await query.answer(NOT_PENDING, show_alert=True)
         return
+    agora = time.monotonic()
+    if agora - _usdtchk_last.get(query.from_user.id, 0) < 30:
+        await query.answer("Aguarde 30 segundos entre verificações.", show_alert=True)
+        return
+    _usdtchk_last[query.from_user.id] = agora
     await query.answer("Verificando pagamento...")
     try:
         await bp.process_inbox(bot, db, config, delivery, force=True)

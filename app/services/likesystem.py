@@ -217,8 +217,14 @@ class LikeSystemScarpe:
             error=f"O painel recusou o login (HTTP {status}).",
         )
 
-    async def _com_sessao(self, fn):
-        """Roda fn com sessão; se venceu no meio, reentra UMA vez."""
+    async def _com_sessao(self, fn, *, repetir: bool = True):
+        """Roda fn com sessão; se venceu no meio, reentra UMA vez.
+
+        ``repetir=False`` (POST de envio): sessão vencida NÃO re-dispara
+        o POST — o primeiro pode ter sido processado antes da tela de
+        login voltar. Reentra pra próxima chamada e devolve incerto.
+        Leitura (perfil) pode repetir.
+        """
         if not self._cookies:
             falha = await self._entrar()
             if falha is not None:
@@ -229,6 +235,14 @@ class LikeSystemScarpe:
             falha = await self._entrar()
             if falha is not None:
                 return falha, None
+            if not repetir:
+                return LikeSystemResult(
+                    ok=False, status=status, incerto=True,
+                    error=(
+                        "A sessão do painel venceu durante o envio; "
+                        "não repetido para não duplicar."
+                    ),
+                ), None
             resultado = await fn()
         return None, resultado
 
@@ -324,10 +338,12 @@ class LikeSystemScarpe:
                     credencial=r.credencial, incerto=r.incerto,
                 )
             confirmados = _num((r.data or {}).get("likes_sent"))
+            via_delta = False
             if confirmados is None:
                 depois = await self._likes_perfil(alvo, region)
                 if depois is not None and contador is not None:
                     confirmados = max(0, depois - contador)
+                    via_delta = True
                 if depois is not None:
                     contador = depois
             if confirmados is None:
@@ -339,7 +355,9 @@ class LikeSystemScarpe:
                           "envios": envios, "parcial": entregues > 0},
                     error="O painel não confirmou quantos likes entraram.",
                 )
-            if contador is not None:
+            if contador is not None and not via_delta:
+                # Via delta o contador já É o depois; somar de novo
+                # dobrava e o próximo delta vinha zerado/menor.
                 contador += confirmados
             entregues += confirmados
             zeros = zeros + 1 if confirmados == 0 else 0
@@ -371,7 +389,7 @@ class LikeSystemScarpe:
                 # ignorado, campo a menos vira recusa sem causa visível.
                 "region": (region or "BR").upper(),
             },
-        ))
+        ), repetir=False)
         if falha is not None:
             return falha
         status, texto, _loc, corpo = r

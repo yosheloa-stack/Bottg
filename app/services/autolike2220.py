@@ -639,10 +639,30 @@ async def _chama_scarpe(
     return await fn(game_id, qtd, **kwargs)
 
 
-async def _chama_userbot(fn: Any, game_id: str, chave: str):
-    """userbot_fn(game_id, chave); mock legado (game_id, quantidade)
-    continua válido recebendo 2000 como segundo argumento posicional
-    apenas quando a assinatura pede quantidade explicitamente."""
+def _aceita_region(fn: Any) -> bool:
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return "region" in params or any(
+        p.kind == p.VAR_KEYWORD for p in params.values()
+    )
+
+
+async def _chama_reserva(fn: Any, game_id: str, chave: str, region=None):
+    """reserva_fn(game_id, chave, region=...); mock sem region segue."""
+    if region and _aceita_region(fn):
+        return await fn(game_id, chave, region=region)
+    return await fn(game_id, chave)
+
+
+async def _chama_userbot(fn: Any, game_id: str, chave: str, region=None):
+    """userbot_fn(game_id, chave, region=...); mock legado
+    (game_id, quantidade) continua válido recebendo 2000 como segundo
+    argumento posicional apenas quando a assinatura pede quantidade
+    explicitamente."""
     import inspect
 
     try:
@@ -653,9 +673,10 @@ async def _chama_userbot(fn: Any, game_id: str, chave: str):
         nomes = [p.name for p in params]
     except (TypeError, ValueError):
         nomes = []
+    kwargs = {"region": region} if region and _aceita_region(fn) else {}
     if any(nome in {"quantidade", "qtd", "amount"} for nome in nomes):
-        return await fn(game_id, META_SEGUNDA_ETAPA)
-    return await fn(game_id, chave)
+        return await fn(game_id, META_SEGUNDA_ETAPA, **kwargs)
+    return await fn(game_id, chave, **kwargs)
 
 
 def _medido_gate(reserva: _Etapa) -> int | None:
@@ -812,7 +833,10 @@ class Orquestrador2220:
 
         # ── primeira etapa: Reserva 220 ───────────────────────────────
         try:
-            bruto = await self._reserva_fn(game_id, chave)
+            bruto = await _chama_reserva(
+                self._reserva_fn, game_id, chave,
+                region=str(assinatura.get("region") or "BR").upper(),
+            )
             reserva = _normaliza_reserva(bruto)
         except Exception as exc:  # noqa: BLE001 - exceção = incerto
             logger.exception("Auto Like 2220: reserva_fn levantou exceção")
@@ -883,6 +907,7 @@ class Orquestrador2220:
         try:
             bruto = await _chama_userbot(
                 self._userbot_fn, game_id, f"{chave}:userbot2000",
+                region=str(assinatura.get("region") or "BR").upper(),
             )
             scarpe = _normaliza_segunda_etapa(bruto)
         except Exception as exc:  # noqa: BLE001 - exceção = incerto

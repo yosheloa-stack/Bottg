@@ -57,6 +57,13 @@ OwnerAlert = Callable[[str], Awaitable[None]]
 
 _DELIVERED_LIKE = {"delivered", "awaiting_id", "active", "sending", "reserved"}
 
+# Só estes status locais podem disparar entrega num PIX aprovado.
+# Qualquer outro (delivered, refunded, partial, cancelled, review,
+# failed, active, awaiting_id, sending, reserved, processing...) já
+# foi processado/encerrado: retorna "already" SEM chamar o fulfill,
+# para webhook/polling/"Já paguei" nunca reentregarem nem recreditarem.
+_DELIVERABLE = {"pending", "expired", "paid"}
+
 
 def payment_boot_warnings(config: Any, gateway: Any) -> list[str]:
     """Avisos de boot para o dono (sem segredos). Coordenador: logar/alertar."""
@@ -167,7 +174,8 @@ async def handle_payment_update(
     """Núcleo único: webhook, polling e "Já paguei" devem chamar isto.
 
     Retorna o desfecho: delivered|already|pending|expired|mismatch|
-    refunded|unknown|not_found.
+    refunded|unknown|not_found, ou o status real do pedido quando a
+    entrega foi tentada e não concluiu (failed|review|sending|...).
     """
     if alerter is None:
         alerter = _Alerter(config, delivery)
@@ -215,7 +223,12 @@ async def handle_payment_update(
 
     # ---- aprovado: conferir antes de entregar ------------------------
     if details.status == PaymentStatus.APPROVED:
-        if status_local == "delivered":
+        if status_local not in _DELIVERABLE:
+            logger.info(
+                "Pedido %s aprovado no MP mas status local=%s: "
+                "já processado/encerrado, sem reentregar",
+                order_id, status_local,
+            )
             return "already"
         check = verify_approved_payment(details, order)
         for warning in check.warnings:
@@ -243,15 +256,29 @@ async def handle_payment_update(
             )
             if not claimed:
                 fresh = await db.get_order(order_id) if hasattr(db, "get_order") else None
-                if fresh and str(fresh.get("status")) == "delivered":
+                fresh_status = str((fresh or {}).get("status") or "")
+                if fresh_status not in _DELIVERABLE:
+                    # Outro processo já entregou/encerrou (ou sumiu):
+                    # não chama o fulfill de novo no escuro.
                     return "already"
+                # Claim perdido mas pedido ainda entregável (ex.: paid
+                # por quem caiu antes de entregar): fulfill é
+                # idempotente e serializado por pedido na entrega.
         try:
-            await delivery.fulfill_order(order_id)
+            result = await delivery.fulfill_order(order_id)
         except Exception as exc:  # noqa: BLE001
             if _is_integrity_error(exc):
                 logger.info("Pedido %s já processado (duplicado): %s", order_id, exc)
                 return "already"
             raise
+        if result is False:
+            # Propaga o resultado real: pagamento aprovado NÃO é
+            # "delivered" se a entrega falhou/foi para análise.
+            fresh = await db.get_order(order_id) if hasattr(db, "get_order") else None
+            fresh_status = str((fresh or {}).get("status") or "")
+            if fresh_status and fresh_status not in _DELIVERABLE:
+                return fresh_status
+            return "failed"
         return "delivered"
 
     # ---- terminais sem entrega ---------------------------------------
