@@ -119,3 +119,28 @@ def test_titulo_letras_aurora_e_fallback():
     assert sem_premium_texto(t) == "AURORA SYSTEM"  # fallback legivel
     w = decorar_texto(WELCOME.format(shop_name="Aurora System", name="Yosh"))
     assert w.split("\n")[0].count("<tg-emoji") == 12
+
+
+def test_previewlike_3_modelos_animados():
+    from app.preview_like import modelos_preview
+    modelos = modelos_preview()
+    assert len(modelos) == 6  # 3 modelos x (/like + Auto Like)
+    for titulo, texto, markup in modelos:
+        assert texto.count("<tg-emoji") >= 6, titulo
+        assert "━" not in texto  # sem traço/divisória feia
+        assert "YoshGGX" in texto and "1234567890" in texto
+        botao = markup.inline_keyboard[0][0]
+        assert botao.callback_data.startswith("previewlike:escolher:")
+    textos = "\n".join(t for _, t, _ in modelos)
+    assert "<blockquote>" in textos and "<blockquote expandable>" in textos
+    assert "<tg-spoiler>" in textos
+    assert "220 likes por dia" in textos and "29" in textos
+
+
+def test_saida_preserva_tg_emoji_montado():
+    # Outgoing nao pode desmontar tg-emoji ja montado (matava animacao).
+    import inspect
+    from app import outgoing
+    fonte = inspect.getsource(outgoing.OutgoingTextMiddleware.__call__)
+    assert '"<tg-emoji" not in method.text' in fonte
+    assert '"<tg-emoji" not in method.caption' in fonte

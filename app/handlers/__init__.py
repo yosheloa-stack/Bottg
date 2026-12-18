@@ -19,6 +19,7 @@ from app.handlers import (
     owner_autolike,
     owner_panel,
     paid_autolike,
+    preview_like,
     payments,
     produtos,
     store,
@@ -83,6 +84,8 @@ def register_handlers(dp: Dispatcher) -> None:
     dp.include_router(owner_autolike.router)
     # /relatorio e /emojis (donos).
     dp.include_router(autolike_report.router)
+    # /previewlike (donos): 3 modelos Premium animados pra escolher.
+    dp.include_router(preview_like.router)
     # Deve ficar por último: captura apenas UID de pedidos já pagos.
     dp.include_router(paid_autolike.router)
     # Último: encerra loading de qualquer botão antigo/desconhecido.

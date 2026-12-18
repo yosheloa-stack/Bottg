@@ -186,12 +186,17 @@ class OutgoingTextMiddleware(BaseRequestMiddleware):
                 "SendMessage", "EditMessageText", "SendPhoto", "SendVideo",
                 "SendAnimation", "SendDocument", "EditMessageCaption",
             }
+            # Texto já montado com tg-emoji (ex.: /previewlike, letras do
+            # título) sai INTACTO: render() removeria o emoji de dentro da
+            # tag e matava a animação linha a linha (Yosh 17/12 20:50).
             if isinstance(getattr(method, "text", None), str) and not getattr(method, "entities", None):
-                _t = render(sem_premium_texto(method.text), lang, hide=hide)
-                updates["text"] = decorar_texto(_t) if _decoravel else _t
+                if "<tg-emoji" not in method.text:
+                    _t = render(sem_premium_texto(method.text), lang, hide=hide)
+                    updates["text"] = decorar_texto(_t) if _decoravel else _t
             if isinstance(getattr(method, "caption", None), str) and not getattr(method, "caption_entities", None):
-                _c = render(sem_premium_texto(method.caption), lang, hide=hide)
-                updates["caption"] = decorar_texto(_c) if _decoravel else _c
+                if "<tg-emoji" not in method.caption:
+                    _c = render(sem_premium_texto(method.caption), lang, hide=hide)
+                    updates["caption"] = decorar_texto(_c) if _decoravel else _c
             markup = getattr(method, "reply_markup", None)
             if markup is not None:
                 updates["reply_markup"] = self._markup(markup, lang, hide)
