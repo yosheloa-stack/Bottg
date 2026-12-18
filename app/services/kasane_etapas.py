@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -57,6 +58,10 @@ CAMINHO_USERBOT2000 = "/api/bottg/userbot2000"
 CAMINHO_FFHUB500 = "/api/bottg/ffhub500"
 CAMINHO_STATUS = "/api/bottg/status"
 CAMINHO_INFO = "/api/bottg/info"
+# Info é leitura com sessão pré-aquecida + cache na kasane: teto curto
+# (era 90s, tela travada). 8s cobre o frio; estourou = indisponível.
+TIMEOUT_INFO_S = 8.0
+CACHE_INFO_S = 30.0
 # Scarpe no Bottg é só 500 (720 etapa 1). 2000 nunca: segunda etapa do
 # 2220 é userbot2000 e o 2000 avulso foi removido da venda.
 QUANTIDADES_SCARPE = (500,)
@@ -110,6 +115,7 @@ class InfoResult:
     bloqueada: bool = False
     indisponivel: bool = False
     erro: str | None = None
+    tempo_ms: int | None = None
 
 
 # Regiões bloqueadas (Yosh 17/12: todas menos Rússia e Índia).
@@ -176,6 +182,7 @@ class KasaneEtapasApi:
         self._key = (service_key or "").strip()
         self._timeout_s = max(10.0, float(timeout_s or TIMEOUT_S_PADRAO))
         self._transport = transport
+        self._info_cache: dict[str, tuple[float, InfoResult]] = {}
 
     @property
     def configured(self) -> bool:
@@ -265,6 +272,16 @@ class KasaneEtapasApi:
         alvo = re.sub(r"\D", "", str(game_id or ""))
         if not re.fullmatch(r"\d{5,20}", alvo):
             return InfoResult(erro="ID inválido")
+        inicio = time.monotonic()
+        cache = self._info_cache.get(alvo)
+        if cache and time.monotonic() - cache[0] < CACHE_INFO_S:
+            hit = cache[1]
+            return InfoResult(
+                encontrado=hit.encontrado, nick=hit.nick, regiao=hit.regiao,
+                nivel=hit.nivel, likes=hit.likes, bloqueada=hit.bloqueada,
+                indisponivel=hit.indisponivel, erro=hit.erro,
+                tempo_ms=int((time.monotonic() - inicio) * 1000),
+            )
         if not self.configured:
             return InfoResult(
                 indisponivel=True,
@@ -277,10 +294,10 @@ class KasaneEtapasApi:
         try:
             if self._transport is not None:
                 status, payload = await self._transport(
-                    self._base + CAMINHO_INFO, headers, {"id": alvo}, 90.0
+                    self._base + CAMINHO_INFO, headers, {"id": alvo}, TIMEOUT_INFO_S
                 )
             else:
-                timeout = aiohttp.ClientTimeout(total=90, connect=15)
+                timeout = aiohttp.ClientTimeout(total=TIMEOUT_INFO_S, connect=5)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
                     async with session.post(
                         self._base + CAMINHO_INFO,
@@ -305,7 +322,7 @@ class KasaneEtapasApi:
                 indisponivel=True, erro="Não deu pra conferir o ID agora."
             )
         regiao = _texto(payload.get("regiao"))
-        return InfoResult(
+        resultado = InfoResult(
             encontrado=bool(payload.get("encontrado")),
             nick=_texto(payload.get("nick")),
             regiao=regiao.upper() if regiao else None,
@@ -315,7 +332,15 @@ class KasaneEtapasApi:
             or regiao_bloqueada(regiao),
             indisponivel=bool(payload.get("indisponivel")),
             erro=_texto(payload.get("erro")),
+            tempo_ms=int((time.monotonic() - inicio) * 1000),
         )
+        logger.info(
+            "Info ID | id=%s tempo_ms=%s encontrado=%s",
+            alvo, resultado.tempo_ms, resultado.encontrado,
+        )
+        if resultado.encontrado and not resultado.indisponivel:
+            self._info_cache[alvo] = (time.monotonic(), resultado)
+        return resultado
 
     async def status(self) -> dict[str, bool] | None:
         """Booleanos de configuração da kasane, ou None se não deu pra saber.
