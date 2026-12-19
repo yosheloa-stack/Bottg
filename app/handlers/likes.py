@@ -159,9 +159,42 @@ async def _do_send_like(
     _send_kwargs = {"quantity": LIKE_QUANTITY}
     if "region" in _inspect.signature(autosystem_likes_api.send_like).parameters:
         _send_kwargs["region"] = regiao_like
+    # Delta 0 provado (pool/ritmo do fornecedor, ex. 19/12 12:56 BRT):
+    # tenta de novo espaçado antes de desistir — chave nova por tentativa,
+    # sem repetir envio incerto e sem cobrar/cooldown em dobro.
     result = await autosystem_likes_api.send_like(game_id, **_send_kwargs)
+    for _tentativa in range(2):
+        _d = result.data if isinstance(result.data, dict) else {}
+        _provado_zero = (
+            not result.ok
+            and not _d.get("probably_sent")
+            and not _d.get("delivery_unknown")
+            and not _d.get("nao_configurado")
+            and (_d.get("likes_sent") or 0) == 0
+        )
+        if not _provado_zero:
+            break
+        logger.warning(
+            "/like delta 0 provado uid=%s tentativa=%s — retentando em 45s",
+            game_id, _tentativa + 1,
+        )
+        try:
+            await status_msg.edit_text(
+                "Enviando likes... tentando de novo.",
+                reply_markup=await _add_group_markup(message.bot),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(45)
+        result = await autosystem_likes_api.send_like(game_id, **_send_kwargs)
     data = result.data if isinstance(result.data, dict) else {}
     error = (result.error or "").strip()
+    if "etapa" in error.lower():
+        # Estágio interno nunca vai pro cliente: total honesto, sem fornecedor.
+        error = (
+            "Nenhum like entrou agora. Este ID pode já ter recebido o "
+            "limite de hoje — tente novamente mais tarde."
+        )
 
     if result.ok:
         nick = data.get("nickname") or "Jogador"
