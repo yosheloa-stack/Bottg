@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -359,6 +360,9 @@ class Resultado2220:
     motivo: str | None = None
     tentativa_id: int | None = None
     ja_existia: bool = False
+    contratado_em: int | None = None
+    dias_contratados: int | None = None
+    dias_descontados: int | None = None
 
     @property
     def userbot_entrou(self) -> int | None:
@@ -424,31 +428,36 @@ def texto_aviso_cliente(resultado: Resultado2220) -> str:
         from app.premium import titulo_letras
 
         nick = str(resultado.nick or "").strip()
-        nick_txt = f" · <b>{html.escape(nick)}</b>" if nick and nick.lower() != "jogador" else ""
         total_hoje = resultado.total or 0
-        if resultado.antes is not None and resultado.depois is not None:
-            contador = (
-                f"{e('likes')} {_fmt(resultado.antes)} {e('enviar')} "
-                f"<b>{_fmt(resultado.depois)}</b> · {e('presente')} "
-                f"<b>+{_fmt(total_hoje)} hoje</b>"
-            )
-        else:
-            contador = f"{e('likes')} <b>+{_fmt(total_hoje)} likes hoje</b>"
-        dias_txt = (
-            f" · {e('historico')} <b>{resultado.dias_restantes} dias</b> restantes"
-            if resultado.dias_restantes is not None else ""
+        linhas = [f"{e('autolike')} <b>Auto Like ativo</b>"]
+        if nick and nick.lower() != "jogador":
+            linhas.append(f"{e('conta')} Nick: <b>{html.escape(nick)}</b>")
+        linhas.append(
+            f"{e('conta')} ID: <code>{html.escape(str(resultado.game_id))}</code>"
         )
-        return "\n".join([
-            f"{e('autolike')} <b>Auto Like ativo</b>{nick_txt}",
-            f"{e('presente')} <b>2.220/dia</b>{dias_txt}",
-            contador,
+        linhas.append(f"{e('presente')} Plano: <b>2.220 likes/dia</b>")
+        if resultado.antes is not None:
+            linhas.append(f"{e('likes')} Antes: <b>{_fmt(resultado.antes)}</b>")
+        if resultado.depois is not None:
+            linhas.append(
+                f"{e('likes')} Depois: <b>{_fmt(resultado.depois)}</b>"
+            )
+        linhas.append(
+            f"{e('presente')} Total recebido hoje: <b>+{_fmt(total_hoje)}</b>"
+        )
+        if resultado.dias_restantes is not None:
+            linhas.append(
+                f"{e('historico')} Dias restantes: "
+                f"<b>{resultado.dias_restantes}</b>"
+            )
+        linhas += [
             "",
             "<blockquote expandable>"
-            f"{e('conta')} ID: <code>{html.escape(str(resultado.game_id))}</code>\n"
             f"{e('historico')} Próximo envio automático amanhã às 13:01"
             "</blockquote>",
             titulo_letras("AURORA"),
-        ])
+        ]
+        return "\n".join(linhas)
     if resultado.status == STATUS_PARCIAL:
         return monta(
             "AUTO LIKE 2220 — ENVIO DO DIA PARCIAL",
@@ -491,13 +500,47 @@ def texto_aviso_cliente(resultado: Resultado2220) -> str:
     )
 
 
+def _motivo_claro(motivo: str | None) -> str | None:
+    """Motivo técnico vira português claro no aviso do dono (Yosh 19/12)."""
+    if not motivo:
+        return None
+    texto = str(motivo)
+    parcial = re.fullmatch(r"parcial_(\d+)_de_(\d+)", texto)
+    if parcial:
+        return (
+            f"Entrega parcial: entraram {_fmt(int(parcial.group(1)))} "
+            f"de {_fmt(int(parcial.group(2)))} na segunda parte"
+        )
+    gate = re.fullmatch(r"gate_(\d+)_menor_que_(\d+)", texto)
+    if gate:
+        return (
+            f"Primeira parte entregou {_fmt(int(gate.group(1)))}, "
+            f"abaixo dos {_fmt(int(gate.group(2)))} necessários"
+        )
+    conhecidos = {
+        "sem_dias_restantes": "Plano sem dias restantes",
+        "sem_contador_confiavel": "Sem contador de likes confiável pra medir",
+        "reserva_nao_configurada": "Primeira parte não configurada",
+        "reserva_incerta": "Primeira parte sem confirmação (incerto)",
+        "reserva_falhou": "Primeira parte falhou",
+        "segunda_etapa_nao_configurada": "Segunda parte não configurada",
+        "segunda_etapa_incerta": "Segunda parte sem confirmação (incerto)",
+        "segunda_etapa_zero": "Segunda parte entregou zero",
+        "interrompido_restart": "Envio interrompido por reinício do bot",
+        "aplicar_dia_falhou": "Falha ao aplicar o desconto do dia",
+    }
+    if texto in conhecidos:
+        return conhecidos[texto]
+    return texto.replace("_", " ")
+
+
 def texto_aviso_dono(resultado: Resultado2220) -> str:
-    """Aviso interno (pode nomear as etapas e o motivo técnico)."""
+    """Aviso interno: um item por linha, com contratado/dias (Yosh 19/12)."""
     linhas = [
         "<b>Auto Like 2220 precisa de atenção</b>",
-        f"Status: <code>{html.escape(resultado.status)}</code>",
-        f"Assinatura: <code>{resultado.subscription_id}</code> "
-        f"· dia <code>{html.escape(resultado.data_brt)}</code>",
+        f"Status: <b>{html.escape(_ROTULO_STATUS.get(resultado.status, resultado.status))}</b>",
+        f"Assinatura: <code>{resultado.subscription_id}</code>",
+        f"Dia do envio: <b>{html.escape(resultado.data_brt)}</b>",
         f"ID: <code>{html.escape(str(resultado.game_id))}</code>",
     ]
     if resultado.nick:
@@ -513,13 +556,39 @@ def texto_aviso_dono(resultado: Resultado2220) -> str:
     if resultado.depois is not None:
         linhas.append(f"Depois: <b>{_fmt(resultado.depois)}</b>")
     linhas.append(
-        "Dia descontado: <b>sim</b>" if resultado.dia_descontado
-        else "Dia descontado: <b>não</b>"
+        "Dia descontado hoje: <b>sim</b>" if resultado.dia_descontado
+        else "Dia descontado hoje: <b>não</b>"
     )
-    if resultado.motivo:
-        linhas.append(
-            f"Motivo: <code>{html.escape(str(resultado.motivo))[:500]}</code>"
+    if resultado.contratado_em:
+        contratado = datetime.fromtimestamp(
+            int(resultado.contratado_em), TZ_BRT
         )
+        linhas.append(
+            f"Contratado em: <b>{contratado.strftime('%d/%m/%Y')}</b>"
+        )
+    if resultado.dias_contratados is not None:
+        linhas.append(
+            f"Dias contratados: <b>{resultado.dias_contratados}</b>"
+        )
+    if resultado.dias_descontados is not None:
+        linhas.append(
+            f"Dias já descontados: <b>{resultado.dias_descontados}</b>"
+        )
+    if resultado.dias_restantes is not None:
+        linhas.append(f"Dias restantes: <b>{resultado.dias_restantes}</b>")
+        try:
+            vencimento = date.fromisoformat(
+                resultado.data_brt
+            ) + timedelta(days=int(resultado.dias_restantes))
+            linhas.append(
+                "Vencimento estimado: "
+                f"<b>{vencimento.strftime('%d/%m/%Y')}</b>"
+            )
+        except ValueError:
+            pass
+    motivo = _motivo_claro(resultado.motivo)
+    if motivo:
+        linhas.append(f"Motivo: <b>{html.escape(motivo)}</b>")
     return "\n".join(linhas)
 
 
@@ -783,7 +852,8 @@ class Orquestrador2220:
         existente = await obter_tentativa(self._conn, sub_id, dia_str)
         if existente is not None:
             return self._resultado_da_tentativa(
-                existente, dias_restantes=dias_restantes
+                existente, dias_restantes=dias_restantes,
+                assinatura=assinatura,
             )
 
         if days_total <= 0 or sends_done >= days_total:
@@ -794,6 +864,9 @@ class Orquestrador2220:
                 game_id=game_id,
                 dias_restantes=0,
                 motivo="sem_dias_restantes",
+                contratado_em=_inteiro(assinatura.get("created_at")),
+                dias_contratados=days_total,
+                dias_descontados=sends_done,
             )
             await self._avisa_cliente(assinatura, resultado)
             return resultado
@@ -812,7 +885,8 @@ class Orquestrador2220:
             existente = await obter_tentativa(self._conn, sub_id, dia_str)
             if existente is not None:
                 return self._resultado_da_tentativa(
-                    existente, dias_restantes=dias_restantes
+                    existente, dias_restantes=dias_restantes,
+                    assinatura=assinatura,
                 )
             raise RuntimeError("tentativa 2220 sumiu após conflito de UNIQUE")
         tentativa_id = int(tentativa["id"])
@@ -824,6 +898,9 @@ class Orquestrador2220:
             game_id=game_id,
             dias_restantes=dias_restantes,
             tentativa_id=tentativa_id,
+            contratado_em=_inteiro(assinatura.get("created_at")),
+            dias_contratados=days_total,
+            dias_descontados=sends_done,
         )
 
         perfil_antes = await self._perfil(game_id)
@@ -989,6 +1066,8 @@ class Orquestrador2220:
             resultado.dias_restantes = max(
                 0, (resultado.dias_restantes or 0) - 1
             )
+            if resultado.dias_descontados is not None:
+                resultado.dias_descontados += 1
         if resultado.tentativa_id is not None:
             await atualizar_tentativa(
                 self._conn,
@@ -1032,7 +1111,8 @@ class Orquestrador2220:
         return resultado
 
     def _resultado_da_tentativa(
-        self, tentativa: dict[str, Any], *, dias_restantes: int
+        self, tentativa: dict[str, Any], *, dias_restantes: int,
+        assinatura: dict[str, Any] | None = None,
     ) -> Resultado2220:
         status = str(tentativa.get("status") or STATUS_ANALISE)
         if status == STATUS_PROCESSANDO:
@@ -1058,6 +1138,9 @@ class Orquestrador2220:
             motivo=tentativa.get("motivo") or STATUS_JA_EXECUTADO,
             tentativa_id=int(tentativa["id"]),
             ja_existia=True,
+            contratado_em=_inteiro((assinatura or {}).get("created_at")),
+            dias_contratados=_inteiro((assinatura or {}).get("days_total")),
+            dias_descontados=_inteiro((assinatura or {}).get("sends_done")),
         )
 
     async def _perfil(self, game_id: str) -> dict[str, Any] | None:

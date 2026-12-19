@@ -163,16 +163,21 @@ def _nick_real(nickname) -> str:
     return "" if nick.lower() in {"", "jogador"} else nick
 
 
-def _linha_contador(before, after, sent: int, *, hoje: bool) -> str:
+def _linhas_contador(before, after, sent: int, *, hoje: bool) -> list[str]:
+    """Recibo um item por linha (Yosh 19/12): antes, depois e total
+    separados, nunca tudo junto numa linha só."""
     from app.premium import emoji_premium as e
 
     sufixo = " hoje" if hoje else ""
-    if before is not None and after is not None:
-        return (
-            f"{e('likes')} {_fmt(before)} {e('enviar')} <b>{_fmt(after)}</b> "
-            f"· {e('presente')} <b>+{_fmt(sent)}{sufixo}</b>"
-        )
-    return f"{e('likes')} <b>+{_fmt(sent)} likes{sufixo}</b>"
+    linhas = []
+    if before is not None:
+        linhas.append(f"{e('likes')} Antes: <b>{_fmt(before)}</b>")
+    if after is not None:
+        linhas.append(f"{e('likes')} Depois: <b>{_fmt(after)}</b>")
+    linhas.append(
+        f"{e('presente')} Total recebido{sufixo}: <b>+{_fmt(sent)}</b>"
+    )
+    return linhas
 
 
 def autolike_layout_text(
@@ -195,16 +200,17 @@ def autolike_layout_text(
     from app.premium import titulo_letras
 
     nick = _nick_real(nickname)
-    nick_txt = f" · <b>{html.escape(nick)}</b>" if nick else ""
     eh_like = (title or "").strip().upper().startswith("LIKE SEND")
     restantes = max(0, int(total) - int(done)) if total else 0
     if eh_like:
-        linhas = [
-            f"{e('likes')} <b>Like enviado</b>{nick_txt}",
-            _linha_contador(before, after, sent, hoje=False),
+        linhas = [f"{e('likes')} <b>Like enviado</b>"]
+        if nick:
+            linhas.append(f"{e('conta')} Nick: <b>{html.escape(nick)}</b>")
+        linhas.append(f"{e('conta')} ID: <code>{html.escape(str(uid))}</code>")
+        linhas += _linhas_contador(before, after, sent, hoje=False)
+        linhas += [
             "",
             "<blockquote expandable>"
-            f"{e('conta')} ID: <code>{html.escape(str(uid))}</code>\n"
             f"{e('verificar')} Entrega conferida antes e depois\n"
             f"{e('autolike')} Quer todo dia? Ativa o Auto Like no bot"
             "</blockquote>",
@@ -213,10 +219,6 @@ def autolike_layout_text(
         return "\n".join(linhas)
     plano_num = re.search(r"[\d.]+", str(plan or ""))
     por_dia = plano_num.group(0) if plano_num else _fmt(sent)
-    dias_txt = (
-        f" · {e('historico')} <b>{restantes} dias</b> restantes"
-        if total and total > 1 else ""
-    )
     proximo = (
         f"{e('historico')} Próximo envio automático amanhã"
         if restantes > 0 else f"{e('historico')} Plano concluído"
@@ -224,13 +226,19 @@ def autolike_layout_text(
     extra = ""
     if accumulated is not None:
         extra = f"\n{e('presente')} Total acumulado: <b>+{_fmt(accumulated)}</b>"
-    linhas = [
-        f"{e('autolike')} <b>Auto Like ativo</b>{nick_txt}",
-        f"{e('presente')} <b>{por_dia}/dia</b>{dias_txt}",
-        _linha_contador(before, after, sent, hoje=True),
+    linhas = [f"{e('autolike')} <b>Auto Like ativo</b>"]
+    if nick:
+        linhas.append(f"{e('conta')} Nick: <b>{html.escape(nick)}</b>")
+    linhas.append(f"{e('conta')} ID: <code>{html.escape(str(uid))}</code>")
+    linhas.append(f"{e('presente')} Plano: <b>{por_dia} likes/dia</b>")
+    linhas += _linhas_contador(before, after, sent, hoje=True)
+    if total and total > 1:
+        linhas.append(
+            f"{e('historico')} Dias restantes: <b>{restantes}</b>"
+        )
+    linhas += [
         "",
         "<blockquote expandable>"
-        f"{e('conta')} ID: <code>{html.escape(str(uid))}</code>\n"
         f"{proximo}{extra}"
         "</blockquote>",
         titulo_letras("AURORA"),
@@ -319,37 +327,64 @@ def _day_bounds(day: datetime) -> tuple[int, int]:
     return int(start.timestamp()), int(end.timestamp())
 
 
+# Modalidades do relatório (Yosh 19/12): todas as atuais, uma por bloco.
+_REPORT_MODALIDADES = [
+    ("autosystem", "AUTO LIKE 220"),
+    ("ffhub", "AUTO LIKE 500"),
+    ("kasane720", "AUTO LIKE 720"),
+    ("reserva2220", "AUTO LIKE 2.220"),
+]
+# Disparo único pedido pelo Yosh em 19/12: envios de hoje no grupo.
+REPORT_TODAY_GROUP_DATE = "2026-12-19"
+REPORT_TODAY_GROUP_SETTING = "AUTOLIKE_REPORT_TODAY_GROUP_SENT"
+
+
 async def build_daily_report(db: Database, day: datetime) -> str:
     start, end = _day_bounds(day)
     summary = await db.autolike_daily_summary(start, end)
-    s220 = summary.get("autosystem", {"sends": 0, "uids": 0, "likes": 0})
-    s500 = summary.get("ffhub", {"sends": 0, "uids": 0, "likes": 0})
-    total_likes = s220["likes"] + s500["likes"]
-    total_sends = s220["sends"] + s500["sends"]
-    return "\n".join(
-        [
-            LINE,
-            f"<b>{bold('RELATORIO FINAL DO DIA')}</b> ",
-            f"<b>{bold('AUTO LIKE')}</b> • {day.strftime('%d/%m/%Y')}",
-            "",
-            f"<b>{bold('AUTO LIKE 220')}</b>",
-            f" {bold('ENVIOS')} {_fmt(s220['sends'])} ({_fmt(s220['uids'])} IDs)",
-            f" {bold('LIKES')} <b>+{_fmt(s220['likes'])}</b>",
-            "",
-            f"<b>{bold('AUTO LIKE 500/1000')}</b>",
-            f" {bold('ENVIOS')} {_fmt(s500['sends'])} ({_fmt(s500['uids'])} IDs)",
-            f" {bold('LIKES')} <b>+{_fmt(s500['likes'])}</b>",
-            "",
-            f"{bold('TOTAL ENVIOS')} {_fmt(total_sends)}",
-            f"{bold('TOTAL LIKES')} <b>+{_fmt(total_likes)}</b>",
-            LINE,
-        ]
+    vazio = {"sends": 0, "uids": 0, "likes": 0}
+    blocos = [
+        (rotulo, summary.get(chave, vazio))
+        for chave, rotulo in _REPORT_MODALIDADES
+    ]
+    total_likes = sum(s["likes"] for _r, s in blocos)
+    total_sends = sum(s["sends"] for _r, s in blocos)
+    agora = datetime.now(BRAZIL_TZ)
+    parcial = (
+        day.date() == agora.date()
+        and (agora.hour, agora.minute) < (REPORT_HOUR, REPORT_MINUTE)
     )
+    titulo = (
+        "ENVIOS DE HOJE ATE AGORA" if parcial else "RELATORIO FINAL DO DIA"
+    )
+    linhas = [
+        LINE,
+        f"<b>{bold(titulo)}</b> ",
+        f"<b>{bold('AUTO LIKE')}</b> • {day.strftime('%d/%m/%Y')}",
+    ]
+    for rotulo, s in blocos:
+        linhas += [
+            "",
+            f"<b>{bold(rotulo)}</b>",
+            f" {bold('ENVIOS')} {_fmt(s['sends'])} ({_fmt(s['uids'])} IDs)",
+            f" {bold('LIKES')} <b>+{_fmt(s['likes'])}</b>",
+        ]
+    linhas += [
+        "",
+        f"{bold('TOTAL ENVIOS')} {_fmt(total_sends)}",
+        f"{bold('TOTAL LIKES')} <b>+{_fmt(total_likes)}</b>",
+        LINE,
+    ]
+    return "\n".join(linhas)
 
 
-async def send_daily_report(bot: Bot, db: Database, config: Config, day: datetime) -> None:
+async def send_daily_report(
+    bot: Bot, db: Database, config: Config, day: datetime,
+    *, group_only: bool = False,
+) -> bool:
+    """Manda o relatório; devolve True se foi pro grupo."""
     text = await build_daily_report(db, day)
-    for admin_id in config.admin_ids:
+    for admin_id in ([] if group_only else config.admin_ids):
         try:
             await send_fancy(bot, db, int(admin_id), text)
         except Exception:  # noqa: BLE001
@@ -362,8 +397,10 @@ async def send_daily_report(bot: Bot, db: Database, config: Config, day: datetim
             kwargs["message_thread_id"] = thread_id
         try:
             await send_fancy(bot, db, chat_id, text, **kwargs)
+            return True
         except Exception:  # noqa: BLE001
             logger.exception("Falha ao enviar relatório diário no grupo %s", chat_id)
+    return False
 
 
 async def watch_daily_report(bot: Bot, db: Database, config: Config) -> None:
@@ -372,6 +409,17 @@ async def watch_daily_report(bot: Bot, db: Database, config: Config) -> None:
         try:
             now = datetime.now(BRAZIL_TZ)
             today = now.strftime("%Y-%m-%d")
+            # Pedido único do Yosh (19/12): envios de hoje no grupo, uma
+            # vez só — a marca no banco impede duplicar em restart.
+            if today == REPORT_TODAY_GROUP_DATE and (
+                await db.get_owner_setting(REPORT_TODAY_GROUP_SETTING) or ""
+            ) != today:
+                if await send_daily_report(
+                    bot, db, config, now, group_only=True
+                ):
+                    await db.set_owner_setting(
+                        REPORT_TODAY_GROUP_SETTING, today
+                    )
             if (now.hour, now.minute) >= (REPORT_HOUR, REPORT_MINUTE):
                 if (await db.get_owner_setting(REPORT_SETTING) or "") != today:
                     await db.set_owner_setting(REPORT_SETTING, today)
@@ -388,8 +436,20 @@ async def cmd_relatorio(message: Message, bot: Bot, config: Config, db: Database
         await message.reply("<b>Comando exclusivo dos donos.</b>")
         return
     day = datetime.now(BRAZIL_TZ)
-    if "ontem" in (message.text or "").lower():
+    texto = (message.text or "").lower()
+    if "ontem" in texto:
         day -= timedelta(days=1)
+    if "grupo" in texto:
+        foi = await send_daily_report(bot, db, config, day, group_only=True)
+        if foi and day.strftime("%Y-%m-%d") == REPORT_TODAY_GROUP_DATE:
+            await db.set_owner_setting(
+                REPORT_TODAY_GROUP_SETTING, REPORT_TODAY_GROUP_DATE
+            )
+        await message.reply(
+            "Relatório enviado no grupo." if foi
+            else "Grupo de anúncios não configurado ou envio falhou."
+        )
+        return
     await send_fancy(bot, db, message.chat.id, await build_daily_report(db, day))
 
 

@@ -406,8 +406,8 @@ def test_texto_aviso_sucesso_com_numeros_sem_provedor():
     assert "JogadorX" in texto
     assert "Auto Like ativo" in texto  # Modelo 3
     assert "1.000" in texto and "<b>3.220</b>" in texto
-    assert "<b>+2.220 hoje</b>" in texto
-    assert "<b>27 dias</b> restantes" in texto
+    assert "Total recebido hoje: <b>+2.220</b>" in texto
+    assert "Dias restantes: <b>27</b>" in texto
     assert "etapa" not in texto.lower()  # cliente só total, sem etapa
     for proibido in ("Reserva", "Scarpe", "Userbot", "FFD", "kasane", "Hublike", "Like System"):
         assert proibido not in texto
