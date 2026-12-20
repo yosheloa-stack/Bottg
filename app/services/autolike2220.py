@@ -363,6 +363,8 @@ class Resultado2220:
     contratado_em: int | None = None
     dias_contratados: int | None = None
     dias_descontados: int | None = None
+    reenviado: bool = False
+    comprovante_enviado: bool = False
 
     @property
     def userbot_entrou(self) -> int | None:
@@ -388,6 +390,8 @@ class Resultado2220:
             "motivo": self.motivo,
             "tentativa_id": self.tentativa_id,
             "ja_existia": self.ja_existia,
+            "reenviado": self.reenviado,
+            "comprovante_enviado": self.comprovante_enviado,
         }
 
 
@@ -423,6 +427,59 @@ def texto_aviso_cliente(resultado: Resultado2220) -> str:
             linhas.append(dias)
         return "\n".join(linhas)
 
+    if resultado.reenviado and resultado.status in (
+        STATUS_ENTREGUE, STATUS_PARCIAL
+    ):
+        from app.premium import emoji_premium as e
+        from app.premium import titulo_letras
+
+        nick = str(resultado.nick or "").strip()
+        linhas = [f"{e('autolike')} <b>Auto Like 2220 — reenviado hoje</b>"]
+        linhas.append(
+            "Seu envio de hoje foi <b>reenviado e completado</b>."
+        )
+        if nick and nick.lower() != "jogador":
+            linhas.append(f"{e('conta')} Nick: <b>{html.escape(nick)}</b>")
+        linhas.append(
+            f"{e('conta')} ID: <code>{html.escape(str(resultado.game_id))}</code>"
+        )
+        linhas.append(f"{e('presente')} Plano: <b>2.220 likes/dia</b>")
+        if resultado.antes is not None:
+            linhas.append(f"{e('likes')} Antes: <b>{_fmt(resultado.antes)}</b>")
+        if resultado.depois is not None:
+            linhas.append(
+                f"{e('likes')} Depois: <b>{_fmt(resultado.depois)}</b>"
+            )
+        linhas.append(
+            f"{e('presente')} Total recebido hoje: "
+            f"<b>+{_fmt(resultado.total or 0)}</b>"
+        )
+        linhas.append(
+            f"{e('historico')} <b>1 dia descontado</b> do seu plano."
+        )
+        if resultado.dias_restantes is not None:
+            linhas.append(
+                f"{e('historico')} Dias restantes: "
+                f"<b>{resultado.dias_restantes}</b>"
+            )
+        if resultado.dias_restantes:
+            linhas += [
+                "",
+                "<blockquote expandable>"
+                f"{e('historico')} Próximo envio automático amanhã às 13:01"
+                "</blockquote>",
+            ]
+        linhas.append(titulo_letras("AURORA"))
+        return "\n".join(linhas)
+    if resultado.reenviado and resultado.status in (
+        STATUS_FALHA, STATUS_GATE_FALHOU, STATUS_NAO_CONFIGURADO
+    ):
+        return monta(
+            "AUTO LIKE 2220 — REENVIO DE HOJE NÃO COMPLETOU",
+            "Tentamos completar o envio de hoje, mas ele não foi "
+            "entregue por completo. Nossa equipe já foi avisada.",
+            "Seu dia <b>não foi descontado</b>.",
+        )
     if resultado.status == STATUS_ENTREGUE:
         from app.premium import emoji_premium as e
         from app.premium import titulo_letras
@@ -537,7 +594,9 @@ def _motivo_claro(motivo: str | None) -> str | None:
 def texto_aviso_dono(resultado: Resultado2220) -> str:
     """Aviso interno: um item por linha, com contratado/dias (Yosh 19/12)."""
     linhas = [
-        "<b>Auto Like 2220 precisa de atenção</b>",
+        "<b>Auto Like 2220 — reenvio de hoje (gate 200)</b>"
+        if resultado.reenviado
+        else "<b>Auto Like 2220 precisa de atenção</b>",
         f"Status: <b>{html.escape(_ROTULO_STATUS.get(resultado.status, resultado.status))}</b>",
         f"Assinatura: <code>{resultado.subscription_id}</code>",
         f"Dia do envio: <b>{html.escape(resultado.data_brt)}</b>",
@@ -1051,12 +1110,237 @@ class Orquestrador2220:
             avisar_dono=resultado.status == STATUS_PARCIAL,
         )
 
+    async def completar_gate_falhou(
+        self,
+        assinatura: dict[str, Any],
+        data_brt: date | str | None = None,
+        *,
+        reserva_esperada: int | None = None,
+    ) -> Resultado2220:
+        """Completa SÓ a etapa 2.000 de um dia barrado no gate antigo.
+
+        Reenvio autorizado (Yosh 2026-12-20, gate baixou pra 200): a
+        Reserva já entregue hoje (200-219) NUNCA é chamada de novo; sai
+        só o userbot2000, um por vez (mesma fila serial da rodada).
+        Claim atômico gate_falhou->processando: restart/duplo toque não
+        duplica envio nem desconto (processando vira analise no boot).
+        Dia desconta exatamente 1x, só com etapa 2.000 medida > 0
+        (parcial conta, total real registrado). Zero/falha provada:
+        tentativa volta a gate_falhou com motivo reenviogate200_falhou
+        (não repica sozinho; resolver depois é manual) e nada desconta.
+        """
+        async with self._fila:
+            return await self._completar_gate_falhou(
+                assinatura, data_brt, reserva_esperada=reserva_esperada
+            )
+
+    async def _completar_gate_falhou(
+        self,
+        assinatura: dict[str, Any],
+        data_brt: date | str | None,
+        *,
+        reserva_esperada: int | None,
+    ) -> Resultado2220:
+        agora = _em_brt(self._clock())
+        dia = (
+            data_brt
+            if isinstance(data_brt, date)
+            else date.fromisoformat(str(data_brt))
+            if data_brt
+            else agora.date()
+        )
+        dia_str = dia.isoformat()
+        sub_id = int(assinatura["id"])
+        game_id = str(assinatura["game_id"])
+        days_total = int(assinatura.get("days_total") or 0)
+        sends_done = int(assinatura.get("sends_done") or 0)
+        dias_restantes = max(0, days_total - sends_done)
+
+        def pula(motivo: str, tentativa: dict[str, Any] | None = None):
+            base = (
+                self._resultado_da_tentativa(
+                    tentativa, dias_restantes=dias_restantes,
+                    assinatura=assinatura,
+                )
+                if tentativa is not None
+                else Resultado2220(
+                    status=STATUS_JA_EXECUTADO, subscription_id=sub_id,
+                    data_brt=dia_str, game_id=game_id,
+                    dias_restantes=dias_restantes, ja_existia=True,
+                )
+            )
+            base.reenviado = True
+            base.motivo = motivo
+            logger.info(
+                "REENVIO_GATE200_PULADO sub=%s game=%s motivo=%s",
+                sub_id, game_id, motivo,
+            )
+            return base
+
+        if str(assinatura.get("provider") or "") != PROVIDER:
+            return pula("provider_diferente")
+        if str(assinatura.get("status") or "") != "active" or dias_restantes <= 0:
+            return pula("assinatura_sem_dias_ou_inativa")
+        tentativa = await obter_tentativa(self._conn, sub_id, dia_str)
+        if tentativa is None:
+            return pula("sem_tentativa_hoje")
+        if str(tentativa.get("game_id") or "") != game_id:
+            return pula("game_id_diverge", tentativa)
+        if tentativa.get("dia_descontado"):
+            return pula("dia_ja_descontado", tentativa)
+        if str(tentativa.get("status") or "") != STATUS_GATE_FALHOU:
+            return pula(
+                f"status_{tentativa.get('status')}_nao_e_gate_falhou",
+                tentativa,
+            )
+        if str(tentativa.get("motivo") or "").startswith(
+            "reenviogate200_falhou"
+        ):
+            return pula("reenvio_ja_tentado_e_falhou", tentativa)
+        reserva_entrou = _inteiro(tentativa.get("reserva_entrou"))
+        if reserva_entrou is None or not (200 <= reserva_entrou <= 219):
+            return pula(f"reserva_{reserva_entrou}_fora_de_200_219", tentativa)
+        if reserva_esperada is not None and reserva_entrou != int(
+            reserva_esperada
+        ):
+            return pula(
+                f"reserva_{reserva_entrou}_diverge_esperada_{reserva_esperada}",
+                tentativa,
+            )
+        scarpe_previo = _inteiro(tentativa.get("scarpe_entrou"))
+        if scarpe_previo:
+            return pula("etapa_2000_ja_entregou", tentativa)
+
+        # Claim atômico: só quem virar processando envia.
+        cursor = await self._conn.execute(
+            "UPDATE autolike2220_attempts SET status = 'processando', "
+            "etapa = 'userbot_reenvio', motivo = 'reenviando_gate200', "
+            "atualizado_em = ? WHERE id = ? AND status = 'gate_falhou' "
+            "AND dia_descontado = 0 "
+            "AND (scarpe_entrou IS NULL OR scarpe_entrou = 0)",
+            (int(agora.timestamp()), int(tentativa["id"])),
+        )
+        await self._conn.commit()
+        if not cursor.rowcount:
+            return pula("claim_perdido", tentativa)
+
+        resultado = Resultado2220(
+            status=STATUS_PROCESSANDO,
+            subscription_id=sub_id,
+            data_brt=dia_str,
+            game_id=game_id,
+            nick=tentativa.get("nick"),
+            antes=_inteiro(tentativa.get("reserva_antes")),
+            reserva_entrou=reserva_entrou,
+            total=reserva_entrou,
+            depois=_inteiro(tentativa.get("reserva_depois")),
+            dias_restantes=dias_restantes,
+            tentativa_id=int(tentativa["id"]),
+            contratado_em=_inteiro(assinatura.get("created_at")),
+            dias_contratados=days_total,
+            dias_descontados=sends_done,
+            reenviado=True,
+        )
+        scarpe_antes = resultado.depois
+        perfil = await self._perfil(game_id)
+        if perfil and perfil.get("likes") is not None:
+            scarpe_antes = perfil["likes"]
+            resultado.nick = perfil.get("nick") or resultado.nick
+        await atualizar_tentativa(
+            self._conn, resultado.tentativa_id,
+            agora_ts=int(_em_brt(self._clock()).timestamp()),
+            scarpe_antes=scarpe_antes,
+        )
+        chave = str(
+            tentativa.get("chave_idempotencia")
+            or chave_idempotencia_2220(sub_id, dia)
+        )
+        try:
+            bruto = await _chama_userbot(
+                self._userbot_fn, game_id, f"{chave}:userbot2000",
+                region=str(assinatura.get("region") or "BR").upper(),
+            )
+            scarpe = _normaliza_segunda_etapa(bruto)
+        except Exception as exc:  # noqa: BLE001 - exceção = incerto
+            logger.exception("Reenvio gate200: userbot_fn levantou exceção")
+            scarpe = _Etapa(
+                incerto=True,
+                erro=f"exceção na segunda etapa: {type(exc).__name__}",
+            )
+        resultado.nick = scarpe.nick or resultado.nick
+        medido = _medido_gate(scarpe)
+        if medido is not None:
+            resultado.scarpe_entrou = medido
+        await atualizar_tentativa(
+            self._conn, resultado.tentativa_id,
+            agora_ts=int(_em_brt(self._clock()).timestamp()),
+            nick=resultado.nick,
+            scarpe_antes=(
+                scarpe.antes if scarpe.antes is not None else scarpe_antes
+            ),
+            scarpe_depois=scarpe.depois,
+            scarpe_entrou=resultado.scarpe_entrou,
+            scarpe_status=(
+                "nao_configurado" if scarpe.nao_configurado
+                else "incerto" if scarpe.incerto
+                else "ok" if scarpe.ok
+                else "falha"
+            ),
+            scarpe_erro=scarpe.erro,
+        )
+        if scarpe.nao_configurado:
+            resultado.status = STATUS_NAO_CONFIGURADO
+            resultado.motivo = (
+                "reenviogate200_falhou:"
+                + (scarpe.erro or "segunda_etapa_nao_configurada")
+            )
+            return await self._fecha(
+                assinatura, resultado, avisar_dono=True,
+                restaurar_gate=True,
+            )
+        if scarpe.incerto or (scarpe.ok and medido is None):
+            resultado.status = STATUS_ANALISE
+            resultado.motivo = scarpe.erro or "segunda_etapa_incerta"
+            if medido:
+                resultado.total = reserva_entrou + medido
+            return await self._fecha(
+                assinatura, resultado, avisar_dono=True
+            )
+        if not medido:
+            resultado.status = STATUS_FALHA
+            resultado.motivo = (
+                "reenviogate200_falhou:"
+                + (scarpe.erro or "segunda_etapa_zero")
+            )
+            return await self._fecha(
+                assinatura, resultado, avisar_dono=True,
+                restaurar_gate=True,
+            )
+        resultado.total = reserva_entrou + medido
+        if scarpe.depois is not None:
+            resultado.depois = scarpe.depois
+        elif scarpe_antes is not None:
+            resultado.depois = scarpe_antes + medido
+        resultado.dia_descontado = True
+        if medido >= META_SEGUNDA_ETAPA:
+            resultado.status = STATUS_ENTREGUE
+            resultado.motivo = "reenviado_gate200_completado"
+        else:
+            resultado.status = STATUS_PARCIAL
+            resultado.motivo = (
+                f"reenviado_gate200_parcial_{medido}_de_"
+                f"{META_SEGUNDA_ETAPA}"
+            )
+        return await self._fecha(assinatura, resultado, avisar_dono=True)
+
+
     async def _fecha(
         self,
         assinatura: dict[str, Any],
         resultado: Resultado2220,
         *,
         avisar_dono: bool,
+        restaurar_gate: bool = False,
     ) -> Resultado2220:
         """Grava o fechamento, aplica o desconto e avisa cliente/dono."""
         agora_ts = int(_em_brt(self._clock()).timestamp())
@@ -1073,7 +1357,9 @@ class Orquestrador2220:
                 self._conn,
                 resultado.tentativa_id,
                 agora_ts=agora_ts,
-                status=resultado.status,
+                status=(
+                    STATUS_GATE_FALHOU if restaurar_gate else resultado.status
+                ),
                 etapa="concluida",
                 nick=resultado.nick,
                 total_entrou=resultado.total,
@@ -1105,7 +1391,9 @@ class Orquestrador2220:
             resultado.reserva_entrou, resultado.scarpe_entrou,
             resultado.total, resultado.dia_descontado,
         )
-        await self._avisa_cliente(assinatura, resultado)
+        resultado.comprovante_enviado = await self._avisa_cliente(
+            assinatura, resultado
+        )
         if avisar_dono:
             await self._avisa_dono(resultado)
         return resultado
@@ -1162,18 +1450,20 @@ class Orquestrador2220:
 
     async def _avisa_cliente(
         self, assinatura: dict[str, Any], resultado: Resultado2220
-    ) -> None:
+    ) -> bool:
         if self._notify_client is None:
-            return
+            return False
         try:
             await self._notify_client(
                 assinatura, texto_aviso_cliente(resultado), resultado
             )
+            return True
         except Exception:  # noqa: BLE001 - aviso nunca muda o resultado
             logger.exception(
                 "Auto Like 2220: falha ao avisar cliente sub=%s",
                 resultado.subscription_id,
             )
+            return False
 
     async def _avisa_dono(self, resultado: Resultado2220) -> None:
         if self._notify_owner is None:

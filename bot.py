@@ -731,6 +731,130 @@ async def watch_autolike2220(bot: Bot, db: Database, orquestrador) -> None:
     await watch_autolike1301(bot, db, orquestrador, None)
 
 
+# Reenvio one-off autorizado pelo Yosh em 2026-12-20 13:33-13:34 BRT:
+# completar SÓ a etapa 2.000 dos 14 do Bottg barrados hoje pelo gate
+# antigo (Reserva 205-215 já entregue, dia não descontado), cobrando
+# 1 dia de cada um com entrega medida e mandando o comprovante de
+# reenviado. Lista fechada nesta ordem; ID 196753156 fora (Reserva 220,
+# etapa grande falhou — não é deste reenvio). Só roda em 2026-12-20 e o
+# claim no banco (gate_falhou->processando) impede duplicar em restart.
+REENVIO_GATE200_DATA = "2026-12-20"
+REENVIO_GATE200_20261220 = [
+    # (assinatura, game_id, reserva_entrou_esperada)
+    (115, "181968177", 215),
+    (119, "639569352", 210),
+    (120, "250764137", 210),
+    (122, "522534355", 215),
+    (124, "431975982", 210),
+    (125, "2126099982", 215),
+    (127, "317831392", 210),
+    (129, "2109349736", 215),
+    (131, "64481198", 210),
+    (132, "9978733748", 210),
+    (133, "1910575312", 210),
+    (134, "18719979", 205),
+    (135, "207546813", 215),
+    (136, "2202177540", 210),
+]
+
+
+async def completar_reenvio_gate200_20261220(db: Database, orquestrador) -> None:
+    """Um por vez, sequencial; para se o userbot travar/sem saldo."""
+    import json as _json
+
+    hoje = datetime.now(BRAZIL_TZ).date().isoformat()
+    if hoje != REENVIO_GATE200_DATA:
+        return
+    if likes_desligados():
+        logger.warning("REENVIO_GATE200 travado pela trava OB56; nada enviado.")
+        return
+    await asyncio.sleep(5)
+    entregues = 0
+    processados = 0
+    zeros_seguidos = 0
+    for sub_id, game_id, reserva_esperada in REENVIO_GATE200_20261220:
+        try:
+            sub = await db.get_autolike_subscription(sub_id)
+            if not sub or str(sub.get("game_id")) != game_id:
+                logger.warning(
+                    "REENVIO_GATE200 sub=%s game=%s pulado: assinatura "
+                    "ausente ou game_id diverge (%s)",
+                    sub_id, game_id, (sub or {}).get("game_id"),
+                )
+                continue
+            resultado = await orquestrador.completar_gate_falhou(
+                sub, REENVIO_GATE200_DATA,
+                reserva_esperada=reserva_esperada,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "REENVIO_GATE200 erro inesperado sub=%s game=%s; parando",
+                sub_id, game_id,
+            )
+            break
+        processados += 1
+        logger.info(
+            "REENVIO_GATE200 %s",
+            _json.dumps(
+                {
+                    "sub": sub_id, "game_id": game_id,
+                    "nick": resultado.nick, "status": resultado.status,
+                    "reserva": resultado.reserva_entrou,
+                    "etapa2000": resultado.scarpe_entrou,
+                    "total_hoje": resultado.total,
+                    "antes": resultado.antes, "depois": resultado.depois,
+                    "dia_descontado": resultado.dia_descontado,
+                    "dias_restantes": resultado.dias_restantes,
+                    "comprovante_enviado": resultado.comprovante_enviado,
+                    "ja_existia": resultado.ja_existia,
+                    "motivo": resultado.motivo,
+                },
+                ensure_ascii=False,
+            ),
+        )
+        if resultado.ja_existia:
+            # Já completado/pulado antes (restart): não conta de novo,
+            # não recobra, não reenvia comprovante.
+            continue
+        if resultado.dia_descontado:
+            entregues += 1
+            zeros_seguidos = 0
+            updated = await db.get_autolike_subscription(sub_id)
+            if (
+                updated and updated["status"] == "completed"
+                and int(updated["order_id"]) > 0
+            ):
+                await db.update_order_status(
+                    int(updated["order_id"]), "delivered"
+                )
+            continue
+        motivo = str(resultado.motivo or "").lower()
+        if resultado.status in ("analise", "nao_configurado") or any(
+            termo in motivo
+            for termo in ("saldo", "insuficiente", "sem saldo")
+        ):
+            logger.warning(
+                "REENVIO_GATE200 parando em sub=%s status=%s motivo=%s "
+                "(restantes ficam sem desconto)",
+                sub_id, resultado.status, resultado.motivo,
+            )
+            break
+        # Falha provada/zero num ID: não insiste nele; dois zeros
+        # seguidos = userbot/saldo travado, para o lote.
+        zeros_seguidos += 1
+        if zeros_seguidos >= 2:
+            logger.warning(
+                "REENVIO_GATE200 parando: 2 falhas seguidas sem entrega "
+                "(última sub=%s motivo=%s); restantes sem desconto",
+                sub_id, resultado.motivo,
+            )
+            break
+    logger.info(
+        "REENVIO_GATE200_FIM processados=%s entregues_cobrados=%s de %s",
+        processados, entregues, len(REENVIO_GATE200_20261220),
+    )
+
+
 async def main() -> None:
     config = load_config()
     logger.info("AURORA_BUILD=BOTTG_OB56_LIKES_OFF_2026_12_16")
@@ -875,12 +999,9 @@ async def main() -> None:
         kwargs = {}
         if assinatura.get("notify_thread_id") is not None:
             kwargs["message_thread_id"] = int(assinatura["notify_thread_id"])
-        try:
-            await bot.send_message(int(chat_id), texto, **kwargs)
-        except Exception:  # noqa: BLE001
-            logger.exception(
-                "Falha ao avisar cliente 720/2220 sub=%s", assinatura.get("id")
-            )
+        # Sem engolir exceção: o orquestrador registra se o comprovante
+        # saiu (comprovante_enviado) e loga a falha.
+        await bot.send_message(int(chat_id), texto, **kwargs)
 
     async def _notify_1301_owner(texto, resultado) -> None:
         for admin_id in config.admin_ids:
@@ -1092,6 +1213,13 @@ async def main() -> None:
         name="autolike720-2220-watcher",
     )
     logger.info("Agendador Auto Like 720/2220 iniciado (13:01 BRT).")
+
+    # One-off 20/12: completa a etapa 2.000 dos 14 barrados no gate
+    # antigo (só roda na data, lista fechada, claim no banco).
+    asyncio.create_task(
+        completar_reenvio_gate200_20261220(db, autolike2220),
+        name="reenvio-gate200-20261220",
+    )
 
     # Confirmação automática: o watcher fica ativo mesmo antes do token
     # ser cadastrado no painel; assim a configuração passa a valer imediatamente.
