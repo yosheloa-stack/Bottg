@@ -361,6 +361,7 @@ class Database:
         self._tx_lock = asyncio.Lock()
         self.tentativas_2220_analise: list[dict[str, Any]] = []
         self.tentativas_720_analise: list[dict[str, Any]] = []
+        self.cooldown_2220_segurados: list[dict[str, Any]] = []
 
     async def _begin(self) -> None:
         """BEGIN IMMEDIATE mesmo se outra escrita deixou uma transação implícita aberta."""
@@ -540,12 +541,16 @@ class Database:
                 recuperar_processando as _recuperar_2220,
             )
 
-            await _ensure_2220(self._db)
+            # ensure também sincroniza o cooldown 24h da etapa 2.000:
+            # semeia das entregas gravadas e empurra next_send_at de
+            # quem ainda está dentro das 24h+2min (sobrevive restart).
+            self.cooldown_2220_segurados = await _ensure_2220(self._db)
             self.tentativas_2220_analise = await _recuperar_2220(
                 self._db, agora_ts=int(time.time())
             )
         except Exception:  # noqa: BLE001 - 2220 não pode travar o boot
             self.tentativas_2220_analise = []
+            self.cooldown_2220_segurados = []
         try:
             from app.services.autolike720 import (
                 ensure_schema as _ensure_720,
@@ -2699,10 +2704,22 @@ class Database:
         now = int(time.time())
         due_today = autolike2220_due_epoch(now)
         next_send = due_today if now < due_today else next_autolike2220_send_epoch(now)
-        return await self._create_autolike_subscription(
+        sub_id, merged = await self._create_autolike_subscription(
             provider="reserva2220", order_id=order_id, user_id=user_id,
             game_id=game_id, days_total=days_total, next_send_at=next_send,
         )
+        # Recompra do mesmo ID dentro do cooldown 24h da etapa 2.000:
+        # agenda nasce segurada até o nao_antes_de do ID.
+        nao_antes = await self.cooldown2220_nao_antes_de(str(game_id))
+        if nao_antes and int(nao_antes) > now:
+            await self.db.execute(
+                "UPDATE ffhub_autolike_subscriptions "
+                "SET next_send_at = MAX(next_send_at, ?) "
+                "WHERE id = ? AND status = 'active' AND next_send_at > 0",
+                (int(nao_antes), int(sub_id)),
+            )
+            await self.db.commit()
+        return sub_id, merged
 
     async def autolike2220_subscriptions_for(
         self, *, user_id: int, limit: int = 100
@@ -2762,6 +2779,13 @@ class Database:
                 )
             else:
                 next_send_at = next_autolike_send_epoch(now)
+        if str(sub.get("provider") or "") == "reserva2220":
+            # Reativar/somar dias não fura o cooldown 24h do ID.
+            nao_antes = await self.cooldown2220_nao_antes_de(
+                str(sub.get("game_id") or "")
+            )
+            if nao_antes:
+                next_send_at = max(next_send_at, int(nao_antes))
         cur = await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET days_total = days_total + ?, status = 'active', "
@@ -2774,6 +2798,21 @@ class Database:
         return await self.get_autolike_subscription(int(subscription_id))
 
     add_autolike_days = extend_autolike_subscription
+
+    async def cooldown2220_nao_antes_de(
+        self, game_id: str
+    ) -> int | None:
+        """Cooldown 24h+2min da etapa 2.000 do ID (None = sem entrega)."""
+        try:
+            async with self.db.execute(
+                "SELECT nao_antes_de FROM autolike2220_cooldown "
+                "WHERE game_id = ?",
+                (str(game_id),),
+            ) as cur:
+                row = await cur.fetchone()
+        except Exception:  # noqa: BLE001 - tabela ainda não criada
+            return None
+        return int(row["nao_antes_de"]) if row else None
 
     async def due_autolike2220(self, limit: int = 50) -> list[dict[str, Any]]:
         now = int(time.time())
@@ -2809,6 +2848,14 @@ class Database:
         else:
             status = "completed" if sends_done >= days_total else "active"
         next_send_at = 0 if status != "active" else next_autolike2220_send_epoch(now)
+        if status == "active" and str(row["provider"] or "") == "reserva2220":
+            # Cooldown 24h+2min da etapa 2.000: próxima rodada nunca
+            # antes do nao_antes_de do ID (só 2220; 720 não tem isso).
+            nao_antes = await self.cooldown2220_nao_antes_de(
+                str(row["game_id"])
+            )
+            if nao_antes:
+                next_send_at = max(next_send_at, int(nao_antes))
         await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions SET sends_done = ?, "
             "last_sent_at = ?, next_send_at = ?, status = ?, last_result = ?, "

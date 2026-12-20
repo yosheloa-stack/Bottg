@@ -641,6 +641,12 @@ async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestra
     garante que o mesmo dia nunca envia duas vezes. Depois da rodada,
     next_send_at avança pra amanhã 13:01 também sem desconto. Os dois
     planos dividem a mesma fila serial (nunca dois envios ao mesmo tempo).
+
+    Cooldown 24h+2min da etapa 2.000 (2220): next_send_at já nasce
+    segurado até o nao_antes_de do ID; se mesmo assim cair aqui antes
+    da hora, o orquestrador devolve status cooldown/inativa e o dia
+    NÃO é fechado nem descontado — a fila segue pros outros IDs e este
+    dispara no horário dele, ainda no mesmo dia.
     """
     while True:
         if likes_desligados():
@@ -670,6 +676,14 @@ async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestra
                     resultados = await orquestrador.executar_rodada([sub])
                     resultado = resultados[0] if resultados else None
                     if resultado is None:
+                        continue
+                    if getattr(resultado, "status", "") in (
+                        "cooldown", "inativa"
+                    ):
+                        # Segurado pelo cooldown 24h ou removido na
+                        # hora de disparar: não fecha o dia, não
+                        # desconta, não avança next_send_at; próximo
+                        # poll (30s) confere de novo.
                         continue
                     if not resultado.dia_descontado:
                         # Gate/falha/análise: dia não descontado, próxima
@@ -1044,6 +1058,18 @@ async def main() -> None:
         notify_owner=_notify_1301_owner,
         aplicar_dia=_aplicar_dia_1301(db.finish_autolike720_day),
     )
+    for segurado in getattr(db, "cooldown_2220_segurados", []):
+        logger.info(
+            "COOLDOWN2220 boot: sub=%s game=%s segurado até %s BRT "
+            "(etapa 2.000 entregue %s BRT, cooldown 24h+2min)",
+            segurado.get("subscription_id"), segurado.get("game_id"),
+            datetime.fromtimestamp(
+                int(segurado["nao_antes_de"]), BRAZIL_TZ
+            ).strftime("%Y-%m-%d %H:%M:%S"),
+            datetime.fromtimestamp(
+                int(segurado["ultima_etapa2000_em"]), BRAZIL_TZ
+            ).strftime("%Y-%m-%d %H:%M:%S"),
+        )
     if kasane_etapas.configured:
         logger.info("Auto Like 720/2220 configurados via kasane (rodada 13:01 BRT).")
     else:
