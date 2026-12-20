@@ -1,6 +1,6 @@
-"""Auto Like 2220 do Bottg: Reserva 220 (gate medido) + userbot 2.000 via kasane.
+"""Auto Like 2220 do Bottg: Reserva (gate medido >= 200) + userbot 2.000 via kasane.
 
-Desenho fechado (Yosh, 2026-12-15):
+Desenho fechado (Yosh, 2026-12-15; gate 200 em 2026-12-20):
 - Assinatura reusa ``ffhub_autolike_subscriptions`` com
   ``provider='reserva2220'`` (days_total/sends_done/status/user_id/game_id/
   notify_*; ``next_send_at`` sempre na rodada das 13:01 BRT). A única tabela
@@ -10,10 +10,10 @@ Desenho fechado (Yosh, 2026-12-15):
   dia (boot às 15:00 roda a rodada de hoje; nunca remarcar para 04:10 —
   04:10 é a janela dos outros Auto Likes, não desta).
 - Gate fail-closed medido: a segunda etapa (userbot 2.000) só sai se a primeira
-  etapa mediu >= 220 entrando (``entrou`` da kasane e/ou delta
+  etapa mediu >= 200 entrando (``entrou`` da kasane e/ou delta
   antes->depois; vale o MENOR número confiável). Sem contador confiável
-  não libera. Gate < 220: segunda etapa não chama e o dia não desconta.
-- Dia só desconta com entrega confirmada: primeira >= 220 + segunda
+  não libera. Gate < 200: segunda etapa não chama e o dia não desconta.
+- Dia só desconta com entrega confirmada: primeira >= 200 + segunda
   parcial confirmada (> 0) desconta (precedente kasane: total 2.168).
   Primeira sozinha (segunda falha provada com 0) NÃO desconta e alerta o
   dono. Qualquer incerto NÃO desconta até resolver (status ``analise``).
@@ -49,7 +49,7 @@ TZ_BRT = ZoneInfo("America/Sao_Paulo")
 PROVIDER = "reserva2220"
 RODADA_HORA = 13
 RODADA_MINUTO = 1
-META_PRIMEIRA_ETAPA = 220
+GATE_PRIMEIRA_ETAPA = 200
 META_SEGUNDA_ETAPA = 2000
 
 # Status da tentativa / do resultado do dia.
@@ -154,7 +154,7 @@ def _configurado(valor: Any) -> bool:
 def disponibilidade_2220(reserva: Any, userbot: Any = None) -> Disponibilidade:
     """2220 só depende da kasane (KASANE_URL/BOTTG_SERVICE_KEY).
 
-    As duas etapas (Reserva 220 e userbot 2.000/FFD VIP) saem pela
+    As duas etapas (Reserva e userbot 2.000/FFD VIP) saem pela
     kasane com a mesma service key; sessão do userbot fica lá, nunca no
     Bottg. Aceita bool ou objeto com ``.configured``. Sem a service key
     a compra fica indisponível e nada é cobrado; se a kasane responder
@@ -908,7 +908,7 @@ class Orquestrador2220:
             resultado.antes = _inteiro(perfil_antes.get("likes"))
             resultado.nick = perfil_antes.get("nick") or None
 
-        # ── primeira etapa: Reserva 220 ───────────────────────────────
+        # ── primeira etapa: Reserva (gate >= 200) ───────────────────────────────
         try:
             bruto = await _chama_reserva(
                 self._reserva_fn, game_id, chave,
@@ -965,10 +965,10 @@ class Orquestrador2220:
             resultado.status = STATUS_FALHA
             resultado.motivo = reserva.erro or "reserva_falhou"
             return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if medido < META_PRIMEIRA_ETAPA:
+        if medido < GATE_PRIMEIRA_ETAPA:
             resultado.status = STATUS_GATE_FALHOU
             resultado.motivo = (
-                f"gate_{medido}_menor_que_{META_PRIMEIRA_ETAPA}"
+                f"gate_{medido}_menor_que_{GATE_PRIMEIRA_ETAPA}"
             )
             return await self._fecha(assinatura, resultado, avisar_dono=True)
 

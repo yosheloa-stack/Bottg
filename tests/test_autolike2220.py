@@ -1,4 +1,4 @@
-"""Auto Like 2220: gate medido 220, serial, incerto, UNIQUE, 13:01.
+"""Auto Like 2220: gate medido 200, serial, incerto, UNIQUE, 13:01.
 
 Tudo mock: nenhum envio real de likes, nenhum pagamento, nenhuma rede.
 """
@@ -133,11 +133,12 @@ def roda(cenario, sub=None, data=DATA):
 # ── gate medido ───────────────────────────────────────────────────────
 
 
-def test_gate_219_nao_chama_segunda_etapa_e_nao_desconta():
-    cenario = Cenario(reserva_ok(entrou=219), userbot_ok())
+def test_gate_199_nao_chama_segunda_etapa_e_nao_desconta():
+    cenario = Cenario(reserva_ok(entrou=199), userbot_ok())
     resultado, tentativa = roda(cenario)
     assert resultado.status == STATUS_GATE_FALHOU
-    assert resultado.reserva_entrou == 219
+    assert resultado.reserva_entrou == 199
+    assert resultado.motivo == "gate_199_menor_que_200"
     assert resultado.scarpe_entrou is None
     assert resultado.dia_descontado is False
     assert resultado.dias_restantes == 28
@@ -172,6 +173,31 @@ def test_gate_220_libera_segunda_etapa_depois_da_primeira():
     assert cenario.dono == []  # sucesso não alerta o dono
 
 
+def test_gate_200_libera_segunda_etapa():
+    # Yosh 20/12: Reserva 200 pra cima libera os 2.000.
+    cenario = Cenario(reserva_ok(entrou=200), userbot_ok(2000))
+    resultado, tentativa = roda(cenario)
+    assert resultado.status == STATUS_ENTREGUE
+    assert resultado.reserva_entrou == 200
+    assert resultado.scarpe_entrou == 2000
+    assert resultado.total == 2200
+    assert resultado.dia_descontado is True
+    assert [e.split(":")[0] for e in cenario.eventos] == ["reserva", "userbot"]
+    assert tentativa["dia_descontado"] == 1
+
+
+def test_gate_219_libera_segunda_etapa():
+    cenario = Cenario(reserva_ok(entrou=219), userbot_ok(2000))
+    resultado, tentativa = roda(cenario)
+    assert resultado.status == STATUS_ENTREGUE
+    assert resultado.reserva_entrou == 219
+    assert resultado.scarpe_entrou == 2000
+    assert resultado.total == 2219
+    assert resultado.dia_descontado is True
+    assert [e.split(":")[0] for e in cenario.eventos] == ["reserva", "userbot"]
+    assert tentativa["dia_descontado"] == 1
+
+
 def test_sem_contador_confiavel_nao_libera():
     sem_numero = ReservaResult(ok=True, status=200, nick="JogadorX")
     cenario = Cenario(sem_numero, userbot_ok())
@@ -182,16 +208,16 @@ def test_sem_contador_confiavel_nao_libera():
     assert [e.split(":")[0] for e in cenario.eventos] == ["reserva"]
 
 
-def test_entrou_220_mas_delta_219_nao_libera():
+def test_entrou_220_mas_delta_199_nao_libera():
     # Divergência entre entrou e antes->depois: vale o menor medido.
     divergente = ReservaResult(
-        ok=True, status=200, antes=1000, depois=1219, entrou=220,
+        ok=True, status=200, antes=1000, depois=1199, entrou=220,
         nick="JogadorX",
     )
     cenario = Cenario(divergente, userbot_ok())
     resultado, _tentativa = roda(cenario)
     assert resultado.status == STATUS_GATE_FALHOU
-    assert resultado.reserva_entrou == 219
+    assert resultado.reserva_entrou == 199
     assert [e.split(":")[0] for e in cenario.eventos] == ["reserva"]
 
 

@@ -389,13 +389,13 @@ def test_kasane_sem_service_key_nao_configurado_sem_chamar():
 
 # ── 2220: gate -> userbot2000, nunca Scarpe ───────────────────────────
 
-def test_2220_gate_219_nao_chama_userbot_e_220_chama_userbot2000():
+def test_2220_gate_199_nao_chama_userbot_e_200_e_220_chamam_userbot2000():
     eventos = []
 
     async def reserva_fn(game_id, chave):
         eventos.append(f"reserva:{chave}")
-        return EtapaResult(ok=True, status=200, antes=1000, depois=1219,
-                           entrou=219, nick="JogadorX")
+        return EtapaResult(ok=True, status=200, antes=1000, depois=1199,
+                           entrou=199, nick="JogadorX")
 
     async def userbot_fn(game_id, chave):
         eventos.append(f"userbot:{chave}")
@@ -418,6 +418,22 @@ def test_2220_gate_219_nao_chama_userbot_e_220_chama_userbot2000():
     resultado = asyncio.run(main(reserva_fn))
     assert resultado.status == STATUS_GATE_FALHOU
     assert eventos == ["reserva:bottg2220:7:2026-12-15"]
+
+    eventos.clear()
+
+    async def reserva200(game_id, chave):
+        eventos.append(f"reserva:{chave}")
+        return EtapaResult(ok=True, status=200, antes=1000, depois=1200,
+                           entrou=200, nick="JogadorX")
+
+    resultado = asyncio.run(main(reserva200))
+    assert resultado.status == STATUS_ENTREGUE_2220
+    assert resultado.userbot_entrou == 2000
+    assert resultado.total == 2200
+    assert eventos == [
+        "reserva:bottg2220:7:2026-12-15",
+        "userbot:bottg2220:7:2026-12-15:userbot2000",
+    ]
 
     eventos.clear()
 
