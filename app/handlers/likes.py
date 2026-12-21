@@ -163,7 +163,10 @@ async def _do_send_like(
     # tenta de novo espaçado antes de desistir — chave nova por tentativa,
     # sem repetir envio incerto e sem cobrar/cooldown em dobro.
     result = await autosystem_likes_api.send_like(game_id, **_send_kwargs)
-    for _tentativa in range(2):
+    # 20/12 22:36: fonte sem bots nas duas chaves = delta 0 em todo ID;
+    # 2 retentativas de 45s faziam o /like parecer travado por ~95s.
+    # Uma retentativa curta só, depois conclui honesto.
+    for _tentativa in range(1):
         _d = result.data if isinstance(result.data, dict) else {}
         _provado_zero = (
             not result.ok
@@ -175,7 +178,7 @@ async def _do_send_like(
         if not _provado_zero:
             break
         logger.warning(
-            "/like delta 0 provado uid=%s tentativa=%s — retentando em 45s",
+            "/like delta 0 provado uid=%s tentativa=%s — retentando em 20s",
             game_id, _tentativa + 1,
         )
         try:
@@ -185,15 +188,15 @@ async def _do_send_like(
             )
         except Exception:  # noqa: BLE001
             pass
-        await asyncio.sleep(45)
+        await asyncio.sleep(20)
         result = await autosystem_likes_api.send_like(game_id, **_send_kwargs)
     data = result.data if isinstance(result.data, dict) else {}
     error = (result.error or "").strip()
     if "etapa" in error.lower():
         # Estágio interno nunca vai pro cliente: total honesto, sem fornecedor.
         error = (
-            "Nenhum like entrou agora. Este ID pode já ter recebido o "
-            "limite de hoje — tente novamente mais tarde."
+            "Nenhum like entrou agora. O serviço está sem entrega "
+            "neste momento — tente novamente mais tarde."
         )
 
     if result.ok:
