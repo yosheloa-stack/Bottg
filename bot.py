@@ -1016,6 +1016,52 @@ async def main() -> None:
         # Sem engolir exceção: o orquestrador registra se o comprovante
         # saiu (comprovante_enviado) e loga a falha.
         await bot.send_message(int(chat_id), texto, **kwargs)
+        # Anúncio da entrega 720/2.220 no grupo de anúncios, igual ao
+        # 500 (Yosh 20/12): só entrega confirmada com dia descontado,
+        # só total medido (sem etapa, sem fornecedor). Assinatura
+        # vinculada a um grupo já recebeu o comprovante lá e não vai
+        # pro grupo de anúncios, igual ao 500.
+        if (
+            resultado is not None
+            and assinatura.get("notify_chat_id") is None
+            and getattr(resultado, "dia_descontado", False)
+            and getattr(resultado, "status", "") in ("entregue", "parcial")
+            and int(getattr(resultado, "total", 0) or 0) > 0
+            and not getattr(resultado, "ja_existia", False)
+        ):
+            provider = str(assinatura.get("provider") or "")
+            plano = "720 LIKE" if provider == "kasane720" else "2.220 LIKE"
+            total_dias = int(assinatura.get("days_total") or 0)
+            restantes = getattr(resultado, "dias_restantes", None)
+            done = (
+                max(0, total_dias - int(restantes))
+                if restantes is not None and total_dias
+                else int(assinatura.get("sends_done") or 0) + 1
+            )
+            try:
+                await announce_autolike_layout(
+                    bot,
+                    db,
+                    user_id=int(assinatura["user_id"]),
+                    plan=plano,
+                    nickname=str(getattr(resultado, "nick", "") or "Jogador"),
+                    uid=str(getattr(resultado, "game_id", "") or assinatura.get("game_id") or ""),
+                    region=str(assinatura.get("region") or "BR"),
+                    sent=int(resultado.total or 0),
+                    before=getattr(resultado, "antes", None),
+                    after=getattr(resultado, "depois", None),
+                    done=done,
+                    total=total_dias,
+                )
+                logger.info(
+                    "Anúncio entrega %s no grupo | sub=%s total=+%s",
+                    plano, assinatura.get("id"), resultado.total,
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "Falha ao anunciar entrega %s sub=%s",
+                    plano, assinatura.get("id"),
+                )
 
     async def _notify_1301_owner(texto, resultado) -> None:
         for admin_id in config.admin_ids:

@@ -334,8 +334,8 @@ _REPORT_MODALIDADES = [
     ("kasane720", "AUTO LIKE 720"),
     ("reserva2220", "AUTO LIKE 2.220"),
 ]
-# Disparo único pedido pelo Yosh em 19/12: envios de hoje no grupo.
-REPORT_TODAY_GROUP_DATE = "2026-12-19"
+# Disparo único pedido pelo Yosh em 20/12: envios de hoje no grupo.
+REPORT_TODAY_GROUP_DATE = "2026-12-20"
 REPORT_TODAY_GROUP_SETTING = "AUTOLIKE_REPORT_TODAY_GROUP_SENT"
 
 
@@ -409,16 +409,26 @@ async def watch_daily_report(bot: Bot, db: Database, config: Config) -> None:
         try:
             now = datetime.now(BRAZIL_TZ)
             today = now.strftime("%Y-%m-%d")
-            # Pedido único do Yosh (19/12): envios de hoje no grupo, uma
+            # Pedido único do Yosh (20/12): envios de hoje no grupo, uma
             # vez só — a marca no banco impede duplicar em restart.
-            if today == REPORT_TODAY_GROUP_DATE and (
-                await db.get_owner_setting(REPORT_TODAY_GROUP_SETTING) or ""
-            ) != today:
+            # Depois das 23:55 o relatório final já cobre o grupo, então
+            # o disparo único não repete a mesma mensagem.
+            if (
+                today == REPORT_TODAY_GROUP_DATE
+                and (now.hour, now.minute) < (REPORT_HOUR, REPORT_MINUTE)
+                and (
+                    await db.get_owner_setting(REPORT_TODAY_GROUP_SETTING) or ""
+                ) != today
+            ):
                 if await send_daily_report(
                     bot, db, config, now, group_only=True
                 ):
                     await db.set_owner_setting(
                         REPORT_TODAY_GROUP_SETTING, today
+                    )
+                    logger.info(
+                        "Relatório dos envios de hoje disparado no grupo "
+                        "(pedido único 20/12, trava anti-duplicado)."
                     )
             if (now.hour, now.minute) >= (REPORT_HOUR, REPORT_MINUTE):
                 if (await db.get_owner_setting(REPORT_SETTING) or "") != today:
