@@ -544,6 +544,15 @@ async def cmd_like2(
     bot: Bot,
 ) -> None:
     """Dono envia direto; clientes recebem os pacotes pagos."""
+    # Manutenção do like2 (Yosh, 2026-12-20): responde e retorna antes de
+    # qualquer consulta de acesso, consumo de crédito/slot VIP2 ou envio.
+    await message.reply(
+        "🛠️ O comando like2 está em manutenção no momento. "
+        "Nenhum like foi enviado e nada foi descontado. "
+        "Tente novamente mais tarde."
+    )
+    return
+
     if not message.from_user:
         return
 
