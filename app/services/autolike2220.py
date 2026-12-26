@@ -1,6 +1,8 @@
-"""Auto Like 2220 do Bottg: Reserva (gate medido >= 200) + userbot 2.000 via kasane.
+"""Auto Like 2220 do Bottg: Reserva (220) + userbot 2.000 via kasane, SEM gate.
 
-Desenho fechado (Yosh, 2026-12-15; gate 200 em 2026-12-20):
+Desenho fechado (Yosh, 2026-12-15; gate 200 em 2026-12-20; gate REMOVIDO
+em 2026-12-26: "mesmo se der falha lá no duzentos e vinte continua pro
+de dois mil, e pronto"):
 - Assinatura reusa ``ffhub_autolike_subscriptions`` com
   ``provider='reserva2220'`` (days_total/sends_done/status/user_id/game_id/
   notify_*; ``next_send_at`` sempre na rodada das 13:01 BRT). A única tabela
@@ -15,14 +17,16 @@ Desenho fechado (Yosh, 2026-12-15; gate 200 em 2026-12-20):
   ``autolike2220_cooldown``, por game_id). ID segurado não trava a fila:
   quem está fora do cooldown dispara 13:01 normal e o segurado dispara
   no horário dele, ainda no mesmo dia, sem desconto pelo adiamento.
-- Gate fail-closed medido: a segunda etapa (userbot 2.000) só sai se a primeira
-  etapa mediu >= 200 entrando (``entrou`` da kasane e/ou delta
-  antes->depois; vale o MENOR número confiável). Sem contador confiável
-  não libera. Gate < 200: segunda etapa não chama e o dia não desconta.
-- Dia só desconta com entrega confirmada: primeira >= 200 + segunda
-  parcial confirmada (> 0) desconta (precedente kasane: total 2.168).
-  Primeira sozinha (segunda falha provada com 0) NÃO desconta e alerta o
-  dono. Qualquer incerto NÃO desconta até resolver (status ``analise``).
+- SEM gate (Yosh, 2026-12-26): a segunda etapa (userbot 2.000) sai
+  SEMPRE, no mesmo envio, mesmo se a Reserva falhar, entregar < 200,
+  der +0, erro, timeout/incerto ou vier sem contador confiável. A
+  falha da primeira etapa fica registrada e alerta o dono; o cliente
+  vê só o total medido, sem etapa/provedor.
+- Dia desconta com a etapa 2.000 entregue em qualquer quantidade
+  confirmada (> 0), com ou sem a Reserva. Os dois falharam (2.000 com
+  falha provada 0/não configurado): dia NÃO desconta. Primeira
+  sozinha (segunda falha provada com 0) também NÃO desconta e alerta o
+  dono. Segunda etapa incerta NÃO desconta até resolver (``analise``).
 - Restart no meio: tentativa ``processando`` vira ``analise`` no boot
   (``recuperar_processando``), nunca re-dispara.
 
@@ -782,11 +786,11 @@ def _motivo_claro(motivo: str | None) -> str | None:
             f"Entrega parcial: entraram {_fmt(int(parcial.group(1)))} "
             f"de {_fmt(int(parcial.group(2)))} na segunda parte"
         )
-    gate = re.fullmatch(r"gate_(\d+)_menor_que_(\d+)", texto)
+    gate = re.fullmatch(r"(?:gate|reserva)_(\d+)_menor_que_(\d+)", texto)
     if gate:
         return (
             f"Primeira parte entregou {_fmt(int(gate.group(1)))}, "
-            f"abaixo dos {_fmt(int(gate.group(2)))} necessários"
+            f"abaixo dos {_fmt(int(gate.group(2)))} (sem gate: etapa 2.000 saiu mesmo assim)"
         )
     conhecidos = {
         "sem_dias_restantes": "Plano sem dias restantes",
@@ -1038,7 +1042,7 @@ def _medido_gate(reserva: _Etapa) -> int | None:
 
 
 class Orquestrador2220:
-    """Executa o dia de uma assinatura 2220, serial, com gate medido."""
+    """Executa o dia de uma assinatura 2220, serial, sem gate da Reserva."""
 
     def __init__(
         self,
@@ -1268,31 +1272,28 @@ class Orquestrador2220:
             reserva_erro=reserva.erro,
         )
 
+        # SEM gate (Yosh, 2026-12-26): falha/<200/+0/erro/incerto/sem
+        # contador na Reserva NÃO segura a etapa 2.000 — continua no
+        # mesmo envio. A falha só é registrada pro dono/logs.
+        reserva_falha: str | None = None
         if reserva.nao_configurado:
-            resultado.status = STATUS_NAO_CONFIGURADO
-            resultado.motivo = reserva.erro or "reserva_nao_configurada"
-            return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if reserva.incerto:
-            resultado.status = STATUS_ANALISE
-            resultado.motivo = reserva.erro or "reserva_incerta"
-            return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if medido is None:
-            # Sem contador confiável não libera, mesmo com ok=true.
-            resultado.status = STATUS_GATE_FALHOU
-            resultado.motivo = "sem_contador_confiavel"
-            return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if not reserva.ok and medido == 0:
-            resultado.status = STATUS_FALHA
-            resultado.motivo = reserva.erro or "reserva_falhou"
-            return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if medido < GATE_PRIMEIRA_ETAPA:
-            resultado.status = STATUS_GATE_FALHOU
-            resultado.motivo = (
-                f"gate_{medido}_menor_que_{GATE_PRIMEIRA_ETAPA}"
+            reserva_falha = reserva.erro or "reserva_nao_configurada"
+        elif reserva.incerto:
+            reserva_falha = reserva.erro or "reserva_incerta"
+        elif medido is None:
+            reserva_falha = "sem_contador_confiavel"
+        elif not reserva.ok and medido == 0:
+            reserva_falha = reserva.erro or "reserva_falhou"
+        elif medido < GATE_PRIMEIRA_ETAPA:
+            reserva_falha = f"reserva_{medido}_menor_que_{GATE_PRIMEIRA_ETAPA}"
+        if reserva_falha:
+            logger.warning(
+                "Auto Like 2220 sem gate: Reserva falhou (%s) sub=%s "
+                "game=%s; continuando pra etapa 2.000 no mesmo envio",
+                reserva_falha, sub_id, game_id,
             )
-            return await self._fecha(assinatura, resultado, avisar_dono=True)
 
-        # ── gate aberto: segunda etapa, só agora e em série ──────────
+        # ── segunda etapa: sempre, em série depois da primeira ───────
         scarpe_antes = resultado.depois
         await atualizar_tentativa(
             self._conn,
@@ -1319,7 +1320,7 @@ class Orquestrador2220:
         medido_scarpe = _medido_gate(scarpe)
         if medido_scarpe is not None:
             resultado.scarpe_entrou = medido_scarpe
-            resultado.total = medido + resultado.scarpe_entrou
+            resultado.total = (medido or 0) + resultado.scarpe_entrou
             if medido_scarpe > 0:
                 # Horário real da conclusão da etapa 2.000 (cooldown).
                 resultado.etapa2000_entregue_em = int(
@@ -1345,35 +1346,53 @@ class Orquestrador2220:
             scarpe_erro=scarpe.erro,
         )
 
+        def _motivo_com_reserva(motivo: str) -> str:
+            # Dono/logs veem as duas etapas; cliente nunca vê isto.
+            return f"{reserva_falha}; {motivo}" if reserva_falha else motivo
+
         if scarpe.nao_configurado:
             resultado.status = STATUS_NAO_CONFIGURADO
-            resultado.motivo = scarpe.erro or "segunda_etapa_nao_configurada"
+            resultado.motivo = _motivo_com_reserva(
+                scarpe.erro or "segunda_etapa_nao_configurada"
+            )
             return await self._fecha(assinatura, resultado, avisar_dono=True)
         if scarpe.incerto or (scarpe.ok and medido_scarpe is None):
             # Incerto (ou sucesso sem número confirmado): não desconta
             # até resolver, mesmo com parcial já confirmado.
             resultado.status = STATUS_ANALISE
-            resultado.motivo = scarpe.erro or "segunda_etapa_incerta"
+            resultado.motivo = _motivo_com_reserva(
+                scarpe.erro or "segunda_etapa_incerta"
+            )
             return await self._fecha(assinatura, resultado, avisar_dono=True)
         if not resultado.scarpe_entrou:
-            # Falha provada com 0 na segunda etapa: primeira sozinha não
-            # desconta o dia.
+            # Os dois falharam (ou primeira sozinha): dia NÃO desconta.
             resultado.status = STATUS_FALHA
-            resultado.motivo = scarpe.erro or "segunda_etapa_zero"
+            resultado.motivo = _motivo_com_reserva(
+                scarpe.erro or "segunda_etapa_zero"
+            )
             return await self._fecha(assinatura, resultado, avisar_dono=True)
 
+        # Etapa 2.000 entregou (qualquer quantidade): dia desconta,
+        # com ou sem a Reserva.
         resultado.dia_descontado = True
-        if resultado.scarpe_entrou >= META_SEGUNDA_ETAPA:
+        if (
+            resultado.scarpe_entrou >= META_SEGUNDA_ETAPA
+            and not reserva_falha
+        ):
             resultado.status = STATUS_ENTREGUE
         else:
             resultado.status = STATUS_PARCIAL
-            resultado.motivo = (
+            resultado.motivo = _motivo_com_reserva(
                 f"parcial_{resultado.scarpe_entrou}_de_{META_SEGUNDA_ETAPA}"
+                if resultado.scarpe_entrou < META_SEGUNDA_ETAPA
+                else "total_abaixo_de_2220"
             )
         return await self._fecha(
             assinatura,
             resultado,
-            avisar_dono=resultado.status == STATUS_PARCIAL,
+            avisar_dono=(
+                resultado.status == STATUS_PARCIAL or bool(reserva_falha)
+            ),
         )
 
     async def completar_gate_falhou(

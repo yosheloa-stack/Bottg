@@ -415,9 +415,16 @@ def test_2220_gate_199_nao_chama_userbot_e_200_e_220_chamam_userbot2000():
         await conn.close()
         return resultado
 
+    # Sem gate (Yosh 26/12): Reserva 199 continua pro 2.000 e desconta.
     resultado = asyncio.run(main(reserva_fn))
-    assert resultado.status == STATUS_GATE_FALHOU
-    assert eventos == ["reserva:bottg2220:7:2026-12-15"]
+    assert resultado.status == "parcial"
+    assert resultado.userbot_entrou == 2000
+    assert resultado.total == 2199
+    assert resultado.dia_descontado is True
+    assert eventos == [
+        "reserva:bottg2220:7:2026-12-15",
+        "userbot:bottg2220:7:2026-12-15:userbot2000",
+    ]
 
     eventos.clear()
 
