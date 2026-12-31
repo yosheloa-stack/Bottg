@@ -1088,7 +1088,9 @@ async def main() -> None:
 
     autolike2220 = Orquestrador2220(
         db.db,
-        # reserva220 (não enviar220): aceita region= da assinatura.
+        # FF Hub (ffhub500) é a 1a etapa, best-effort e sem gate; depois
+        # reserva220 (não enviar220) e userbot2000. Todas aceitam region=.
+        ffhub_fn=kasane_etapas.ffhub500,
         reserva_fn=reserva_kasane.reserva220,
         userbot_fn=kasane_etapas.userbot2000,
         notify_client=_notify_1301_client,

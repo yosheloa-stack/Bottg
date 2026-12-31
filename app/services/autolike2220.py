@@ -1,8 +1,15 @@
-"""Auto Like 2220 do Bottg: Reserva (220) + userbot 2.000 via kasane, SEM gate.
+"""Auto Like 2220 do Bottg: FF Hub + Reserva (220) + userbot 2.000 via kasane, SEM gate.
 
 Desenho fechado (Yosh, 2026-12-15; gate 200 em 2026-12-20; gate REMOVIDO
 em 2026-12-26: "mesmo se der falha lá no duzentos e vinte continua pro
-de dois mil, e pronto"):
+de dois mil, e pronto"; FF Hub como primeira etapa em 2026-12-31: "Ff hub
++ reserva + 2220"):
+- FF Hub é a PRIMEIRA etapa (ffhub500 da kasane, ~300-1.000 likes medidos),
+  antes da Reserva, best-effort e SEM gate: falhou/incerto/não configurado,
+  segue pra Reserva e pro 2.000 no mesmo envio, só registra pro dono/logs.
+  Só roda quando ``ffhub_fn`` é injetado (produção); sem ele a etapa some e
+  o dia é Reserva + 2.000 como antes. O ``antes`` do dia passa a ser a
+  leitura de ANTES do FF Hub; o ``total`` soma FF Hub + Reserva + 2.000.
 - Assinatura reusa ``ffhub_autolike_subscriptions`` com
   ``provider='reserva2220'`` (days_total/sends_done/status/user_id/game_id/
   notify_*; ``next_send_at`` sempre na rodada das 04:10 BRT). A única tabela
@@ -218,6 +225,11 @@ CREATE TABLE IF NOT EXISTS autolike2220_attempts (
     etapa               TEXT NOT NULL DEFAULT 'reserva',
     chave_idempotencia  TEXT NOT NULL,
     nick                TEXT,
+    ffhub_antes         INTEGER,
+    ffhub_depois        INTEGER,
+    ffhub_entrou        INTEGER,
+    ffhub_status        TEXT,
+    ffhub_erro          TEXT,
     reserva_antes       INTEGER,
     reserva_depois      INTEGER,
     reserva_entrou      INTEGER,
@@ -251,6 +263,8 @@ CREATE TABLE IF NOT EXISTS autolike2220_cooldown (
 
 _COLUNAS_ATUALIZAVEIS = {
     "status", "etapa", "nick",
+    "ffhub_antes", "ffhub_depois", "ffhub_entrou",
+    "ffhub_status", "ffhub_erro",
     "reserva_antes", "reserva_depois", "reserva_entrou",
     "reserva_status", "reserva_erro",
     "scarpe_antes", "scarpe_depois", "scarpe_entrou",
@@ -342,6 +356,40 @@ async def sincronizar_cooldown(conn: Any) -> list[dict[str, Any]]:
     return []
 
 
+# Colunas da etapa FF Hub (primeira etapa, desde 2026-12-31). Tabela
+# antiga em produção não as tem: o boot adiciona por ALTER TABLE as que
+# faltam (idempotente — só cria o que não existe).
+_COLUNAS_FFHUB: tuple[tuple[str, str], ...] = (
+    ("ffhub_antes", "INTEGER"),
+    ("ffhub_depois", "INTEGER"),
+    ("ffhub_entrou", "INTEGER"),
+    ("ffhub_status", "TEXT"),
+    ("ffhub_erro", "TEXT"),
+)
+
+
+async def _migrar_colunas_ffhub(conn: Any) -> None:
+    """Adiciona as colunas ffhub_* que ainda não existem (DB já criado)."""
+    try:
+        async with conn.execute(
+            "PRAGMA table_info(autolike2220_attempts)"
+        ) as cursor:
+            existentes = {row[1] for row in await cursor.fetchall()}
+    except sqlite3.OperationalError:
+        return
+    faltando = [(n, t) for n, t in _COLUNAS_FFHUB if n not in existentes]
+    for nome, tipo in faltando:
+        await conn.execute(
+            f"ALTER TABLE autolike2220_attempts ADD COLUMN {nome} {tipo}"
+        )
+    if faltando:
+        await conn.commit()
+        logger.info(
+            "Auto Like 2220: %s coluna(s) FF Hub adicionada(s) à tabela",
+            len(faltando),
+        )
+
+
 async def ensure_schema(conn: Any) -> list[dict[str, Any]]:
     """Cria as tabelas do 2220 e sincroniza o cooldown. Chamar no connect.
 
@@ -349,6 +397,7 @@ async def ensure_schema(conn: Any) -> list[dict[str, Any]]:
     """
     await conn.executescript(SCHEMA_2220)
     await conn.commit()
+    await _migrar_colunas_ffhub(conn)
     return await sincronizar_cooldown(conn)
 
 
@@ -467,6 +516,7 @@ class Resultado2220:
     game_id: str
     nick: str | None = None
     antes: int | None = None
+    ffhub_entrou: int | None = None
     reserva_entrou: int | None = None
     scarpe_entrou: int | None = None
     total: int | None = None
@@ -498,6 +548,7 @@ class Resultado2220:
             "game_id": self.game_id,
             "nick": self.nick,
             "antes": self.antes,
+            "ffhub_entrou": self.ffhub_entrou,
             "reserva_entrou": self.reserva_entrou,
             "scarpe_entrou": self.scarpe_entrou,
             "userbot_entrou": self.scarpe_entrou,
@@ -750,6 +801,8 @@ def texto_aviso_dono(resultado: Resultado2220) -> str:
         linhas.append(f"Nick: <b>{html.escape(str(resultado.nick))}</b>")
     if resultado.antes is not None:
         linhas.append(f"Antes: <b>{_fmt(resultado.antes)}</b>")
+    if resultado.ffhub_entrou is not None:
+        linhas.append(f"FF Hub: <b>+{_fmt(resultado.ffhub_entrou)}</b>")
     if resultado.reserva_entrou is not None:
         linhas.append(f"Reserva: <b>+{_fmt(resultado.reserva_entrou)}</b>")
     if resultado.scarpe_entrou is not None:
@@ -807,6 +860,7 @@ def texto_aviso_dono(resultado: Resultado2220) -> str:
 
 ReservaFn = Callable[[str, str], Awaitable[Any]]
 UserbotFn = Callable[[str, str], Awaitable[Any]]
+FFHubFn = Callable[[str, str], Awaitable[Any]]
 ScarpeFn = UserbotFn  # nome histórico
 PerfilFn = Callable[[str], Awaitable[Any]]
 NotifyClient = Callable[[dict, str, Resultado2220], Awaitable[None]]
@@ -975,6 +1029,7 @@ class Orquestrador2220:
         conn: Any,
         *,
         reserva_fn: ReservaFn,
+        ffhub_fn: FFHubFn | None = None,
         userbot_fn: UserbotFn | None = None,
         scarpe_fn: UserbotFn | None = None,
         notify_client: NotifyClient | None = None,
@@ -985,6 +1040,9 @@ class Orquestrador2220:
     ) -> None:
         self._conn = conn
         self._reserva_fn = reserva_fn
+        # FF Hub é a primeira etapa, best-effort. Sem ffhub_fn injetado
+        # (testes/legado) a etapa some e o dia é Reserva + 2.000 como antes.
+        self._ffhub_fn = ffhub_fn
         # scarpe_fn é o nome histórico do parâmetro; a segunda etapa do
         # 2220 é o userbot2000 da kasane, nunca Scarpe.
         self._userbot_fn = userbot_fn or scarpe_fn
@@ -1132,11 +1190,82 @@ class Orquestrador2220:
             resultado.antes = _inteiro(perfil_antes.get("likes"))
             resultado.nick = perfil_antes.get("nick") or None
 
-        # ── primeira etapa: Reserva (gate >= 200) ───────────────────────────────
+        regiao_envio = str(assinatura.get("region") or "BR").upper()
+
+        # ── primeira etapa: FF Hub (best-effort, SEM gate) ───────────────
+        # Só roda com ffhub_fn injetado (produção). Mede o "antes" real do
+        # dia e soma ao total; falha/incerto/não configurado só registra e
+        # segue pra Reserva e 2.000 no mesmo envio. ``antes_fixado`` evita
+        # que a Reserva sobrescreva o "antes" lido antes do FF Hub.
+        ffhub_falha: str | None = None
+        antes_fixado = False
+        if self._ffhub_fn is not None:
+            await atualizar_tentativa(
+                self._conn, tentativa_id,
+                agora_ts=int(_em_brt(self._clock()).timestamp()),
+                etapa="ffhub",
+            )
+            try:
+                bruto = await _chama_reserva(
+                    self._ffhub_fn, game_id, f"{chave}:ffhub500",
+                    region=regiao_envio,
+                )
+                ffhub = _normaliza_reserva(bruto)
+            except Exception as exc:  # noqa: BLE001 - exceção = incerto
+                logger.exception("Auto Like 2220: ffhub_fn levantou exceção")
+                ffhub = _Etapa(
+                    incerto=True, erro=f"exceção no FF Hub: {type(exc).__name__}"
+                )
+            medido_ffhub = _medido_gate(ffhub)
+            if ffhub.antes is not None:
+                resultado.antes = ffhub.antes
+                antes_fixado = True
+            resultado.nick = ffhub.nick or resultado.nick
+            resultado.ffhub_entrou = medido_ffhub
+            if ffhub.depois is not None:
+                resultado.depois = ffhub.depois
+            elif resultado.antes is not None and medido_ffhub is not None:
+                resultado.depois = resultado.antes + medido_ffhub
+            if medido_ffhub is not None:
+                resultado.total = medido_ffhub
+            await atualizar_tentativa(
+                self._conn, tentativa_id,
+                agora_ts=int(_em_brt(self._clock()).timestamp()),
+                nick=resultado.nick,
+                ffhub_antes=ffhub.antes,
+                # Persiste o "likes depois" ENCADEADO (o ao vivo), não só o
+                # depois cru da etapa (que é None quando mede por 'entrou'):
+                # replay/Meus envios reconstroem o depois sem regredir.
+                ffhub_depois=resultado.depois,
+                ffhub_entrou=medido_ffhub,
+                ffhub_status=(
+                    "nao_configurado" if ffhub.nao_configurado
+                    else "incerto" if ffhub.incerto
+                    else "ok" if ffhub.ok
+                    else "falha"
+                ),
+                ffhub_erro=ffhub.erro,
+            )
+            if ffhub.nao_configurado:
+                ffhub_falha = ffhub.erro or "ffhub_nao_configurado"
+            elif ffhub.incerto:
+                ffhub_falha = ffhub.erro or "ffhub_incerto"
+            elif medido_ffhub is None:
+                ffhub_falha = "ffhub_sem_contador"
+            elif not ffhub.ok and medido_ffhub == 0:
+                ffhub_falha = ffhub.erro or "ffhub_falhou"
+            if ffhub_falha:
+                logger.warning(
+                    "Auto Like 2220: FF Hub não entregou (%s) sub=%s game=%s; "
+                    "continuando pra Reserva/2.000 no mesmo envio",
+                    ffhub_falha, sub_id, game_id,
+                )
+
+        # ── segunda etapa: Reserva (SEM gate) ────────────────────────────
         try:
             bruto = await _chama_reserva(
                 self._reserva_fn, game_id, chave,
-                region=str(assinatura.get("region") or "BR").upper(),
+                region=regiao_envio,
             )
             reserva = _normaliza_reserva(bruto)
         except Exception as exc:  # noqa: BLE001 - exceção = incerto
@@ -1146,22 +1275,30 @@ class Orquestrador2220:
             )
 
         medido = _medido_gate(reserva)
-        if reserva.antes is not None:
+        if reserva.antes is not None and not antes_fixado:
             resultado.antes = reserva.antes
         resultado.nick = reserva.nick or resultado.nick
         resultado.reserva_entrou = medido
         if reserva.depois is not None:
             resultado.depois = reserva.depois
-        elif resultado.antes is not None and medido is not None:
-            resultado.depois = resultado.antes + medido
-        resultado.total = medido
+        elif medido is not None:
+            # Encadeia no "likes atuais" (depois do FF Hub, se houve), senão
+            # no "antes" do dia. Fallback só quando a Reserva não traz depois.
+            base = (
+                resultado.depois if resultado.depois is not None
+                else resultado.antes
+            )
+            if base is not None:
+                resultado.depois = base + medido
+        if medido is not None or resultado.ffhub_entrou is not None:
+            resultado.total = (resultado.ffhub_entrou or 0) + (medido or 0)
         await atualizar_tentativa(
             self._conn,
             tentativa_id,
             agora_ts=int(_em_brt(self._clock()).timestamp()),
             nick=resultado.nick,
             reserva_antes=reserva.antes,
-            reserva_depois=reserva.depois,
+            reserva_depois=resultado.depois,  # depois encadeado (ao vivo)
             reserva_entrou=medido,
             reserva_status=(
                 "nao_configurado" if reserva.nao_configurado
@@ -1220,7 +1357,11 @@ class Orquestrador2220:
         medido_scarpe = _medido_gate(scarpe)
         if medido_scarpe is not None:
             resultado.scarpe_entrou = medido_scarpe
-            resultado.total = (medido or 0) + resultado.scarpe_entrou
+            resultado.total = (
+                (resultado.ffhub_entrou or 0)
+                + (medido or 0)
+                + resultado.scarpe_entrou
+            )
             if medido_scarpe > 0:
                 # Horário real da conclusão da etapa 2.000 (cooldown).
                 resultado.etapa2000_entregue_em = int(
@@ -1235,7 +1376,7 @@ class Orquestrador2220:
             tentativa_id,
             agora_ts=int(_em_brt(self._clock()).timestamp()),
             nick=resultado.nick,
-            scarpe_depois=scarpe.depois,
+            scarpe_depois=resultado.depois,  # depois encadeado (ao vivo)
             scarpe_entrou=resultado.scarpe_entrou,
             scarpe_status=(
                 "nao_configurado" if scarpe.nao_configurado
@@ -1247,8 +1388,9 @@ class Orquestrador2220:
         )
 
         def _motivo_com_reserva(motivo: str) -> str:
-            # Dono/logs veem as duas etapas; cliente nunca vê isto.
-            return f"{reserva_falha}; {motivo}" if reserva_falha else motivo
+            # Dono/logs veem as etapas anteriores; cliente nunca vê isto.
+            prefixos = [p for p in (ffhub_falha, reserva_falha) if p]
+            return "; ".join([*prefixos, motivo]) if prefixos else motivo
 
         if scarpe.nao_configurado:
             resultado.status = STATUS_NAO_CONFIGURADO
@@ -1280,6 +1422,12 @@ class Orquestrador2220:
             and not reserva_falha
         ):
             resultado.status = STATUS_ENTREGUE
+            # FF Hub é best-effort: falhar NÃO rebaixa o dia pra parcial
+            # (o cliente não vê o FF Hub), mas registra no motivo para o
+            # aviso do dono abaixo — ele quer saber se o FF Hub não entregou
+            # (ex.: saldo/key), igual à Reserva.
+            if ffhub_falha:
+                resultado.motivo = ffhub_falha
         else:
             resultado.status = STATUS_PARCIAL
             resultado.motivo = _motivo_com_reserva(
@@ -1291,7 +1439,9 @@ class Orquestrador2220:
             assinatura,
             resultado,
             avisar_dono=(
-                resultado.status == STATUS_PARCIAL or bool(reserva_falha)
+                resultado.status == STATUS_PARCIAL
+                or bool(reserva_falha)
+                or bool(ffhub_falha)
             ),
         )
 
@@ -1616,7 +1766,12 @@ class Orquestrador2220:
             data_brt=str(tentativa["data_brt"]),
             game_id=str(tentativa["game_id"]),
             nick=tentativa.get("nick"),
-            antes=tentativa.get("reserva_antes"),
+            antes=(
+                tentativa.get("ffhub_antes")
+                if tentativa.get("ffhub_antes") is not None
+                else tentativa.get("reserva_antes")
+            ),
+            ffhub_entrou=tentativa.get("ffhub_entrou"),
             reserva_entrou=tentativa.get("reserva_entrou"),
             scarpe_entrou=tentativa.get("scarpe_entrou"),
             total=tentativa.get("total_entrou"),
@@ -1624,6 +1779,8 @@ class Orquestrador2220:
                 tentativa.get("scarpe_depois")
                 if tentativa.get("scarpe_depois") is not None
                 else tentativa.get("reserva_depois")
+                if tentativa.get("reserva_depois") is not None
+                else tentativa.get("ffhub_depois")
             ),
             dias_restantes=dias_restantes,
             dia_descontado=bool(tentativa.get("dia_descontado")),
@@ -1712,7 +1869,11 @@ def montar_resumo(
             "data_brt": str(t.get("data_brt")),
             "status": str(t.get("status")),
             "nick": t.get("nick"),
-            "antes": t.get("reserva_antes"),
+            "antes": (
+                t.get("ffhub_antes")
+                if t.get("ffhub_antes") is not None
+                else t.get("reserva_antes")
+            ),
             "reserva_entrou": t.get("reserva_entrou"),
             "scarpe_entrou": t.get("scarpe_entrou"),
             "total": t.get("total_entrou"),
@@ -1720,6 +1881,8 @@ def montar_resumo(
                 t.get("scarpe_depois")
                 if t.get("scarpe_depois") is not None
                 else t.get("reserva_depois")
+                if t.get("reserva_depois") is not None
+                else t.get("ffhub_depois")
             ),
             "dia_descontado": bool(t.get("dia_descontado")),
         }
