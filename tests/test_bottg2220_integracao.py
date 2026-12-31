@@ -1,4 +1,4 @@
-"""Integração 2220: dedupe de plano, boot sem remarcar 13:01, preço/config."""
+"""Integração 2220: dedupe de plano, boot remarca pra janela 04:10, preço/config."""
 from __future__ import annotations
 
 import asyncio
@@ -28,11 +28,12 @@ def db(tmp_path):
     run(database.close())
 
 
-def test_horario_2220_1301():
-    # 2026-12-15 10:00 BRT -> hoje 13:01; 14:00 BRT -> amanhã 13:01
-    manha = int(datetime(2026, 12, 15, 10, 0, tzinfo=BRAZIL_TZ).timestamp())
-    tarde = int(datetime(2026, 12, 15, 14, 0, tzinfo=BRAZIL_TZ).timestamp())
-    assert datetime.fromtimestamp(next_autolike2220_send_epoch(manha), BRAZIL_TZ).hour == 13
+def test_horario_2220_0410():
+    # 2026-12-15 03:00 BRT -> hoje 04:10; 10:00 BRT -> amanhã 04:10
+    manha = int(datetime(2026, 12, 15, 3, 0, tzinfo=BRAZIL_TZ).timestamp())
+    tarde = int(datetime(2026, 12, 15, 10, 0, tzinfo=BRAZIL_TZ).timestamp())
+    assert datetime.fromtimestamp(next_autolike2220_send_epoch(manha), BRAZIL_TZ).hour == 4
+    assert datetime.fromtimestamp(next_autolike2220_send_epoch(manha), BRAZIL_TZ).minute == 10
     assert datetime.fromtimestamp(next_autolike2220_send_epoch(manha), BRAZIL_TZ).day == 15
     assert datetime.fromtimestamp(next_autolike2220_send_epoch(tarde), BRAZIL_TZ).day == 16
     assert datetime.fromtimestamp(autolike2220_due_epoch(tarde), BRAZIL_TZ).day == 15
@@ -55,7 +56,7 @@ def test_recompra_mesmo_id_soma_dias_sem_duplicar(db):
     assert row["provider"] == "reserva2220"
 
 
-def test_boot_nao_remarca_2220_pra_0410(tmp_path):
+def test_boot_remarca_2220_para_janela_0410_idempotente(tmp_path):
     path = str(tmp_path / "bot.db")
 
     async def cenario():
@@ -64,7 +65,9 @@ def test_boot_nao_remarca_2220_pra_0410(tmp_path):
         sub_id, _ = await database.create_autolike2220_subscription(201, 7, "999", 5)
         antes = (await database.get_autolike_subscription(sub_id))["next_send_at"]
         await database.close()
-        # restart: connect() de novo não pode jogar o 2220 pras 04:10
+        # restart: connect() remarca assinaturas ativas pra próxima janela
+        # fixa (04:10 do 2220). Pra assinatura nova (ainda não vencida) é
+        # estável: cai na mesma janela futura, sem duplicar nem catch-up.
         database2 = Database(path)
         await database2.connect()
         depois = (await database2.get_autolike_subscription(sub_id))["next_send_at"]
@@ -74,7 +77,40 @@ def test_boot_nao_remarca_2220_pra_0410(tmp_path):
     antes, depois = run(cenario())
     assert depois == antes
     hora = datetime.fromtimestamp(depois, BRAZIL_TZ)
-    assert (hora.hour, hora.minute) == (13, 1)
+    assert (hora.hour, hora.minute) == (4, 10)
+
+
+def test_boot_remarca_vencida_para_proximo_dia_sem_catch_up(tmp_path):
+    # Núcleo do "sem catch-up": assinatura com next_send_at no passado
+    # (bot ficou fora na janela) é empurrada pra próxima janela FUTURA no
+    # boot — nunca dispara atrasada no mesmo instante do restart.
+    path = str(tmp_path / "bot.db")
+
+    async def cenario():
+        database = Database(path)
+        await database.connect()
+        sub_id, _ = await database.create_autolike2220_subscription(202, 7, "888", 5)
+        # Simula janela perdida: joga next_send_at pra 2 dias atrás.
+        passado = int(time.time()) - 2 * 24 * 3600
+        await database.db.execute(
+            "UPDATE ffhub_autolike_subscriptions SET next_send_at = ? WHERE id = ?",
+            (passado, sub_id),
+        )
+        await database.db.commit()
+        await database.close()
+        # restart
+        database2 = Database(path)
+        await database2.connect()
+        depois = (await database2.get_autolike_subscription(sub_id))["next_send_at"]
+        await database2.close()
+        return passado, depois
+
+    passado, depois = run(cenario())
+    agora = int(time.time())
+    assert depois > agora          # empurrada pro futuro, não fica vencida
+    assert depois > passado
+    hora = datetime.fromtimestamp(depois, BRAZIL_TZ)
+    assert (hora.hour, hora.minute) == (4, 10)   # janela fixa do 2220
 
 
 def test_finish_dia_so_desconta_com_entrega(db):

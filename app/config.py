@@ -165,7 +165,7 @@ def load_config() -> Config:
             title="Auto Like 2220",
             description=(
                 "Receba <b>2.220 likes por dia</b>, com envio diário às "
-                "<b>13:01</b> (horário de Brasília). Você escolhe de 1 a 90 dias "
+                "<b>04:10</b> (horário de Brasília). Você escolhe de 1 a 90 dias "
                 "e acompanha cada envio em Meus envios."
             ),
             price=price_autolike2220_day,
@@ -176,7 +176,7 @@ def load_config() -> Config:
             title="Auto Like 720",
             description=(
                 "Receba <b>720 likes por dia</b>, com envio diário às "
-                "<b>13:01</b> (horário de Brasília). Você escolhe de 1 a 90 dias "
+                "<b>06:10</b> (horário de Brasília). Você escolhe de 1 a 90 dias "
                 "e acompanha cada envio em Meus envios."
             ),
             price=price_autolike720_day,

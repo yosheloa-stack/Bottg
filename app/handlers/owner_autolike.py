@@ -68,10 +68,10 @@ async def cmd_owner_autolike(
             "<b>AUTO LIKE • DONO</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Ativar (região BR):\n"
-            "<code>/autolike 220 ID DIAS</code> — 220 likes/dia às 04:10\n"
-            "<code>/autolike 500 ID DIAS</code> — aprox. 500 a 1.000 likes/dia às 04:10\n"
-            "<code>/autolike 720 ID DIAS</code> — 720 likes/dia às 13:01\n"
-            "<code>/autolike 2220 ID DIAS</code> — 2.220 likes/dia às 13:01\n"
+            "<code>/autolike 220 ID DIAS</code> — 220 likes/dia às 04:00\n"
+            "<code>/autolike 500 ID DIAS</code> — aprox. 500 a 1.000 likes/dia às 05:00\n"
+            "<code>/autolike 720 ID DIAS</code> — 720 likes/dia às 06:10\n"
+            "<code>/autolike 2220 ID DIAS</code> — 2.220 likes/dia às 04:10\n"
             "<code>/autolike ID DIAS</code> — mesmo que o 500\n\n"
             "Exemplo:\n"
             "<code>/autolike 2220 813856263 7</code>\n\n"
@@ -423,7 +423,8 @@ async def cmd_owner_autolike(
                 next_send_ts = sub.get("next_send_at")
         if not next_send_ts and plan in {"720", "2220"}:
             now = datetime.now(TZ_BR)
-            target = now.replace(hour=13, minute=1, second=0, microsecond=0)
+            _h, _m = (6, 10) if plan == "720" else (4, 10)
+            target = now.replace(hour=_h, minute=_m, second=0, microsecond=0)
             if now >= target:
                 target += timedelta(days=1)
             next_send_ts = int(target.timestamp())
@@ -434,7 +435,8 @@ async def cmd_owner_autolike(
         else "As entregas serão avisadas no privado."
     )
     if plan in {"720", "2220"}:
-        footer = "Envio diário às <b>13:01</b> (horário de Brasília).\n" + footer
+        _hora = "06:10" if plan == "720" else "04:10"
+        footer = f"Envio diário às <b>{_hora}</b> (horário de Brasília).\n" + footer
     await send_fancy(
         bot,
         db,

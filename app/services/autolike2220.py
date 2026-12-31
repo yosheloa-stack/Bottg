@@ -5,18 +5,18 @@ em 2026-12-26: "mesmo se der falha lá no duzentos e vinte continua pro
 de dois mil, e pronto"):
 - Assinatura reusa ``ffhub_autolike_subscriptions`` com
   ``provider='reserva2220'`` (days_total/sends_done/status/user_id/game_id/
-  notify_*; ``next_send_at`` sempre na rodada das 13:01 BRT). A única tabela
+  notify_*; ``next_send_at`` sempre na rodada das 04:10 BRT). A única tabela
   nova é ``autolike2220_attempts`` com UNIQUE(subscription_id, data_brt):
   uma tentativa por assinatura por dia, sem retry no mesmo dia.
-- Rodada diária às 13:01 BRT, serial, um ID por vez, com catch-up no mesmo
-  dia (boot às 15:00 roda a rodada de hoje; nunca remarcar para 04:10 —
-  04:10 é a janela dos outros Auto Likes, não desta).
-- Cooldown 24h do bot dos 2.000 (Yosh, 2026-12-20): o próximo envio
-  automático de um ID nunca sai antes de 24h + 2 min de margem depois da
-  última etapa 2.000 entregue pra esse ID (horário real gravado em
-  ``autolike2220_cooldown``, por game_id). ID segurado não trava a fila:
-  quem está fora do cooldown dispara 13:01 normal e o segurado dispara
-  no horário dele, ainda no mesmo dia, sem desconto pelo adiamento.
+- Rodada diária às 04:10 BRT, serial, um ID por vez, janela fixa SEM
+  catch-up: se a janela de hoje passar (bot fora, falha, 0 likes), o
+  envio espera a janela do dia seguinte — nunca repete no mesmo dia. O
+  boot remarca assinatura vencida pra próxima janela futura.
+- Cooldown DESATIVADO (Yosh, 2026-12-30): com janela fixa única por dia
+  os envios já ficam 24h apart, então não há re-like cedo demais a
+  segurar; um cooldown de 24h+2min cairia logo depois da janela e faria
+  pular dia. A tabela ``autolike2220_cooldown`` segue existindo, inerte,
+  e ``sincronizar_cooldown`` é no-op. Em cooldown? Espera a janela.
 - SEM gate (Yosh, 2026-12-26): a segunda etapa (userbot 2.000) sai
   SEMPRE, no mesmo envio, mesmo se a Reserva falhar, entregar < 200,
   der +0, erro, timeout/incerto ou vier sem contador confiável. A
@@ -57,8 +57,9 @@ logger = logging.getLogger(__name__)
 
 TZ_BRT = ZoneInfo("America/Sao_Paulo")
 PROVIDER = "reserva2220"
-RODADA_HORA = 13
-RODADA_MINUTO = 1
+# Janela fixa do Auto Like 2220: 04:10 BRT (uma por dia, sem catch-up).
+RODADA_HORA = 4
+RODADA_MINUTO = 10
 GATE_PRIMEIRA_ETAPA = 200
 META_SEGUNDA_ETAPA = 2000
 # Cooldown da etapa 2.000: 24h + margem de segurança de 2 minutos.
@@ -82,10 +83,10 @@ STATUS_COOLDOWN = "cooldown"
 STATUS_INATIVA = "inativa"
 
 # ── horário da rodada (funções puras) ─────────────────────────────────
-# A rodada do 2220 é 13:01 BRT com catch-up no mesmo dia. Isto é separado
-# da janela das 04:10 dos outros Auto Likes: boot depois das 13:01 executa
-# a rodada de hoje na hora (se ainda não executou), não espera amanhã e
-# nunca cai para 04:10.
+# A rodada do 2220 é 04:10 BRT, janela fixa sem catch-up. Cada modalidade
+# tem sua janela própria (220 04:00, 500 05:00, 720 06:10); o boot remarca
+# assinatura vencida pra próxima janela futura, então janela perdida vai
+# pro dia seguinte — nunca dispara atrasada no mesmo dia.
 
 
 def _em_brt(now: datetime) -> datetime:
@@ -99,23 +100,30 @@ def data_brt(now: datetime) -> date:
     return _em_brt(now).date()
 
 
-def rodada_do_dia(dia: date) -> datetime:
-    """Instante da rodada (13:01 BRT) de um dia."""
-    return datetime.combine(dia, time(RODADA_HORA, RODADA_MINUTO), TZ_BRT)
+def rodada_do_dia(
+    dia: date, hora: int = RODADA_HORA, minuto: int = RODADA_MINUTO
+) -> datetime:
+    """Instante da rodada (HH:MM BRT) de um dia. Default: janela do 2220 (04:10).
+
+    ``hora``/``minuto`` deixam o 720 reusar estas funções com a janela dele
+    (06:10) sem duplicar a lógica.
+    """
+    return datetime.combine(dia, time(hora, minuto), TZ_BRT)
 
 
-def proxima_rodada_2220(now: datetime) -> datetime:
-    """Próxima rodada futura: hoje 13:01 se ainda não passou, senão amanhã.
+def proxima_rodada_2220(
+    now: datetime, hora: int = RODADA_HORA, minuto: int = RODADA_MINUTO
+) -> datetime:
+    """Próxima rodada futura: hoje se ainda não passou, senão amanhã.
 
-    Atenção: depois das 13:01 isto devolve AMANHÃ. Quem agenda precisa
-    checar ``devida_hoje`` primeiro — se a rodada de hoje ainda não rodou,
-    ela é devida agora (catch-up), não amanhã.
+    Janela única e fixa, sem catch-up: se a janela de hoje já passou, isto
+    devolve AMANHÃ (o envio perdido não dispara atrasado).
     """
     agora = _em_brt(now)
-    hoje = rodada_do_dia(agora.date())
+    hoje = rodada_do_dia(agora.date(), hora, minuto)
     if agora < hoje:
         return hoje
-    return rodada_do_dia(agora.date() + timedelta(days=1))
+    return rodada_do_dia(agora.date() + timedelta(days=1), hora, minuto)
 
 
 def devida_hoje(
@@ -123,16 +131,18 @@ def devida_hoje(
     *,
     ultima_data_executada: date | str | None = None,
     nao_antes_de: datetime | None = None,
+    hora: int = RODADA_HORA,
+    minuto: int = RODADA_MINUTO,
 ) -> bool:
-    """True se a rodada de hoje já venceu (13:01) e ainda não executou.
+    """True se a rodada de hoje já venceu (HH:MM) e ainda não executou.
 
     ``ultima_data_executada``: data_brt da última tentativa (ou None).
     ``nao_antes_de``: elegibilidade da assinatura (ex.: compra feita depois
-    das 13:01 só entra na rodada de amanhã — o coordenador passa o
+    da janela só entra na rodada de amanhã — o coordenador passa o
     ``next_send_at`` inicial aqui ou filtra por ele antes).
     """
     agora = _em_brt(now)
-    if agora < rodada_do_dia(agora.date()):
+    if agora < rodada_do_dia(agora.date(), hora, minuto):
         return False
     if ultima_data_executada is not None:
         ultima = (
@@ -318,102 +328,18 @@ async def obter_cooldown(conn: Any, game_id: str) -> dict[str, Any] | None:
 
 
 async def sincronizar_cooldown(conn: Any) -> list[dict[str, Any]]:
-    """Boot: semeia o cooldown das entregas já gravadas e segura a fila.
+    """Cooldown DESATIVADO (Yosh, 2026-12-30). No-op no boot.
 
-    Última tentativa com etapa 2.000 entregue e dia descontado de cada
-    ID vira cooldown (horário real = concluido_em gravado). Assinatura
-    ativa do 2220 com next_send_at antes do nao_antes_de é empurrada
-    pra ele — é assim que quem recebeu os 2.000 hoje à tarde (reenvio
-    20/12) não dispara amanhã 13:01, e sim no mesmo horário + margem.
-    Concluída/cancelada/removida nunca é tocada. Devolve os segurados.
+    Com janela fixa única por dia, os envios já ficam 24h apart, então
+    não existe re-like cedo demais pra segurar. Pior: um cooldown de
+    24h+2min cairia 2 min DEPOIS da janela fixa todo dia e empurraria o
+    envio pro dia seguinte, fazendo pular dia sim/dia não. Por isso o
+    boot não semeia nem segura mais nada — cada assinatura dispara só na
+    sua janela fixa (a remarcação de boot em db.connect já cuida disso).
+    Mantida como no-op pra preservar o contrato de ensure_schema/connect;
+    a tabela autolike2220_cooldown continua existindo, inerte.
     """
-    await conn.execute(
-        """
-        INSERT INTO autolike2220_cooldown
-            (game_id, subscription_id, ultima_etapa2000_em,
-             nao_antes_de, atualizado_em)
-        SELECT a.game_id, a.subscription_id, a.concluido_em,
-               a.concluido_em + ?, a.concluido_em
-        FROM autolike2220_attempts a
-        WHERE a.scarpe_entrou > 0 AND a.dia_descontado = 1
-          AND a.concluido_em IS NOT NULL
-          AND a.concluido_em = (
-              SELECT MAX(b.concluido_em) FROM autolike2220_attempts b
-              WHERE b.game_id = a.game_id AND b.scarpe_entrou > 0
-                AND b.dia_descontado = 1 AND b.concluido_em IS NOT NULL
-          )
-        ON CONFLICT(game_id) DO UPDATE SET
-            subscription_id = excluded.subscription_id,
-            ultima_etapa2000_em = excluded.ultima_etapa2000_em,
-            nao_antes_de = excluded.nao_antes_de,
-            atualizado_em = excluded.atualizado_em
-        WHERE excluded.ultima_etapa2000_em
-              > autolike2220_cooldown.ultima_etapa2000_em
-        """,
-        (COOLDOWN_SEGUNDOS + COOLDOWN_MARGEM_SEGUNDOS,),
-    )
-    await conn.commit()
-    async with conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-        "AND name = 'ffhub_autolike_subscriptions'"
-    ) as cursor:
-        if await cursor.fetchone() is None:
-            return []
-    async with conn.execute(
-        """
-        SELECT s.id AS subscription_id, s.game_id, s.next_send_at,
-               c.ultima_etapa2000_em, c.nao_antes_de
-        FROM ffhub_autolike_subscriptions s
-        JOIN autolike2220_cooldown c ON c.game_id = s.game_id
-        WHERE s.provider = ? AND s.status = 'active'
-          AND s.sends_done < s.days_total AND s.next_send_at > 0
-          AND c.nao_antes_de > s.next_send_at
-        ORDER BY c.nao_antes_de ASC, s.id ASC
-        """,
-        (PROVIDER,),
-    ) as cursor:
-        candidatos = [
-            _linha_para_dict(row) for row in await cursor.fetchall()
-        ]
-    # Só empurra quem já está agendado pra um dia DEPOIS da entrega.
-    # next_send_at ainda no dia da entrega = aplicar_dia falhou e o
-    # watcher precisa reconciliar o dia de hoje primeiro (o finish da
-    # reconciliação já agenda respeitando o cooldown).
-    segurados = [
-        c for c in candidatos
-        if datetime.fromtimestamp(int(c["next_send_at"]), TZ_BRT).date()
-        > datetime.fromtimestamp(
-            int(c["ultima_etapa2000_em"]), TZ_BRT
-        ).date()
-    ]
-    for segurado in segurados:
-        await conn.execute(
-            "UPDATE ffhub_autolike_subscriptions "
-            "SET next_send_at = ? WHERE id = ? AND status = 'active' "
-            "AND next_send_at < ?",
-            (
-                int(segurado["nao_antes_de"]),
-                int(segurado["subscription_id"]),
-                int(segurado["nao_antes_de"]),
-            ),
-        )
-        logger.info(
-            "COOLDOWN2220_SEGURADO sub=%s game=%s etapa2000_em=%s "
-            "nao_antes_de=%s (era next_send_at=%s)",
-            segurado["subscription_id"], segurado["game_id"],
-            datetime.fromtimestamp(
-                int(segurado["ultima_etapa2000_em"]), TZ_BRT
-            ).strftime("%Y-%m-%d %H:%M:%S BRT"),
-            datetime.fromtimestamp(
-                int(segurado["nao_antes_de"]), TZ_BRT
-            ).strftime("%Y-%m-%d %H:%M:%S BRT"),
-            datetime.fromtimestamp(
-                int(segurado["next_send_at"]), TZ_BRT
-            ).strftime("%Y-%m-%d %H:%M:%S BRT"),
-        )
-    if segurados:
-        await conn.commit()
-    return segurados
+    return []
 
 
 async def ensure_schema(conn: Any) -> list[dict[str, Any]]:
@@ -608,9 +534,9 @@ def _linhas_numeros(resultado: Resultado2220) -> list[str]:
 
 
 def _texto_proximo_envio(resultado: Resultado2220) -> str:
-    """'amanhã às HH:MM' com a hora real (cooldown pode passar das 13:01)."""
+    """'amanhã às HH:MM' com a hora da próxima janela fixa (04:10)."""
     if not resultado.proximo_envio_em:
-        return "amanhã às 13:01"
+        return "amanhã às 04:10"
     proximo = datetime.fromtimestamp(
         int(resultado.proximo_envio_em), TZ_BRT
     )
@@ -744,7 +670,7 @@ def texto_aviso_cliente(resultado: Resultado2220) -> str:
             "AUTO LIKE 2220 — ENVIO DE HOJE NÃO COMPLETOU",
             "O envio de hoje não completou os 2.220 likes.",
             "Seu dia <b>não foi descontado</b>. A próxima tentativa é "
-            "amanhã às 13:01 (horário de Brasília).",
+            "amanhã às 04:10 (horário de Brasília).",
         )
     if resultado.status == STATUS_ANALISE:
         return monta(
@@ -771,7 +697,7 @@ def texto_aviso_cliente(resultado: Resultado2220) -> str:
         "AUTO LIKE 2220 — ENVIO DE HOJE NÃO FEITO",
         detalhe,
         "Seu dia <b>não foi descontado</b>. A próxima tentativa é amanhã "
-        "às 13:01 (horário de Brasília).",
+        "às 04:10 (horário de Brasília).",
     )
 
 
@@ -1150,35 +1076,9 @@ class Orquestrador2220:
                 motivo="assinatura_inativa",
             )
 
-        # Cooldown 24h+2min da última etapa 2.000 entregue pro ID:
-        # segurado não cria tentativa, não desconta e não avisa; o
-        # watcher segue pros outros IDs e volta neste no horário.
-        cooldown = await obter_cooldown(self._conn, game_id)
-        if cooldown and int(cooldown["nao_antes_de"]) > int(
-            agora.timestamp()
-        ):
-            nao_antes = int(cooldown["nao_antes_de"])
-            logger.info(
-                "COOLDOWN2220_SEGURADO_NA_RODADA sub=%s game=%s "
-                "nao_antes_de=%s",
-                sub_id, game_id,
-                datetime.fromtimestamp(nao_antes, TZ_BRT).strftime(
-                    "%Y-%m-%d %H:%M:%S BRT"
-                ),
-            )
-            return Resultado2220(
-                status=STATUS_COOLDOWN,
-                subscription_id=sub_id,
-                data_brt=dia_str,
-                game_id=game_id,
-                dias_restantes=dias_restantes,
-                motivo="cooldown_24h_etapa2000",
-                etapa2000_entregue_em=int(
-                    cooldown["ultima_etapa2000_em"]
-                ),
-                cooldown_ate=nao_antes,
-                proximo_envio_em=nao_antes,
-            )
+        # Cooldown DESATIVADO: janela fixa única, sem gate de 24h. A
+        # assinatura dispara na janela todo dia; o dedup por dia
+        # (UNIQUE subscription_id+data_brt) é a única trava de repetição.
 
         if days_total <= 0 or sends_done >= days_total:
             resultado = Resultado2220(
@@ -1657,37 +1557,20 @@ class Orquestrador2220:
                 concluido_em=agora_ts,
             )
         if resultado.scarpe_entrou and resultado.scarpe_entrou > 0:
-            # Etapa 2.000 entregue (medida): grava o cooldown do ID
-            # ANTES de aplicar o dia, pra agenda já nascer segurada.
+            # Etapa 2.000 entregue (medida). Cooldown desativado: o próximo
+            # envio é simplesmente a janela fixa do dia seguinte, sem
+            # empurrão de 24h+2min.
             entregue_em = resultado.etapa2000_entregue_em or agora_ts
             resultado.etapa2000_entregue_em = int(entregue_em)
-            try:
-                resultado.cooldown_ate = await registrar_cooldown(
-                    self._conn,
-                    game_id=resultado.game_id,
-                    subscription_id=resultado.subscription_id,
-                    etapa2000_entregue_em=int(entregue_em),
-                )
-            except Exception:  # noqa: BLE001 - boot ressemeia da tentativa
-                logger.exception(
-                    "Auto Like 2220: registrar cooldown falhou sub=%s "
-                    "game=%s; sincronizar_cooldown no boot recupera",
-                    resultado.subscription_id, resultado.game_id,
-                )
-                resultado.cooldown_ate = nao_antes_de_ts(int(entregue_em))
             if resultado.dia_descontado and resultado.dias_restantes:
                 try:
                     base = rodada_do_dia(
                         date.fromisoformat(resultado.data_brt)
                         + timedelta(days=1)
                     )
-                    resultado.proximo_envio_em = max(
-                        int(base.timestamp()), int(resultado.cooldown_ate)
-                    )
+                    resultado.proximo_envio_em = int(base.timestamp())
                 except ValueError:
-                    resultado.proximo_envio_em = int(
-                        resultado.cooldown_ate
-                    )
+                    resultado.proximo_envio_em = None
         if resultado.dia_descontado and self._aplicar_dia is not None:
             try:
                 restantes = await self._aplicar_dia(assinatura, resultado)
@@ -1850,8 +1733,14 @@ def montar_resumo(
         elif historico and historico[0]["data_brt"] >= agora_brt.date().isoformat():
             proximo = rodada_do_dia(agora_brt.date() + timedelta(days=1))
         else:
-            # Antes das 13:01: hoje. Depois: catch-up de hoje ainda devido.
-            proximo = rodada_do_dia(agora_brt.date())
+            # Sem next_send_at persistido (degenerado): mostra a próxima
+            # janela fixa de 04:10. Se a de hoje já passou, amanhã — sem
+            # catch-up do dia perdido.
+            hoje = rodada_do_dia(agora_brt.date())
+            proximo = (
+                hoje if agora_brt < hoje
+                else rodada_do_dia(agora_brt.date() + timedelta(days=1))
+            )
     return {
         "subscription_id": int(assinatura["id"]),
         "game_id": str(assinatura["game_id"]),
@@ -1913,7 +1802,7 @@ def texto_resumo(
     linhas.append("")
     linhas.append("<b>Histórico</b>")
     if not historico:
-        linhas.append("Nenhum envio ainda. O primeiro é às 13:01 "
+        linhas.append("Nenhum envio ainda. O primeiro é às 04:10 "
                       "(horário de Brasília).")
     for item in historico[pagina * por_pagina:(pagina + 1) * por_pagina]:
         dia = date.fromisoformat(item["data_brt"]).strftime("%d/%m/%Y")

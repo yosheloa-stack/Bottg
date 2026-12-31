@@ -193,7 +193,7 @@ class DeliveryService:
                     "<b>Pagamento confirmado!</b>\n\n"
                     f"Seu <b>Auto Like {plano}</b> está liberado.\n"
                     f"Período: <b>{days} dias</b> · envio diário às "
-                    "<b>13:01</b> (horário de Brasília).\n\n"
+                    f"<b>{'06:10' if plano == '720' else '04:10'}</b> (horário de Brasília).\n\n"
                     "Agora envie somente o <b>ID</b> da conta que vai receber "
                     "os likes. Depois acompanhe cada envio em "
                     "<b>Meus envios</b>."

@@ -397,7 +397,7 @@ async def watch_autosystem_autolikes(
     db: Database,
     autosystem_likes_api,
 ) -> None:
-    """Auto Like 220 diário (04:10) via kasane freefirelikes220."""
+    """Auto Like 220 diário (04:00) via kasane freefirelikes220."""
     while True:
         if likes_desligados():
             # Trava OB56: rodada não roda, nenhum dia é descontado.
@@ -634,19 +634,20 @@ watch_likesystem_reserved = watch_legado_2000_reserved
 
 
 async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestrador720=None) -> None:
-    """Rodada Auto Like 720/2220 às 13:01 BRT, serial, um ID por vez.
+    """Rodada Auto Like 720 (06:10) e 2220 (04:10) BRT, serial, um ID por vez.
 
-    Catch-up no mesmo dia: assinatura devida (next_send_at vencido) roda
-    quando o bot voltar; a tabela de tentativas UNIQUE(assinatura, data)
-    garante que o mesmo dia nunca envia duas vezes. Depois da rodada,
-    next_send_at avança pra amanhã 13:01 também sem desconto. Os dois
-    planos dividem a mesma fila serial (nunca dois envios ao mesmo tempo).
+    Janela fixa SEM catch-up: cada plano roda só quando next_send_at vence
+    (due_*). A tabela de tentativas UNIQUE(assinatura, data) garante que o
+    mesmo dia nunca envia duas vezes. Depois da rodada, next_send_at avança
+    pra próxima janela do plano (720 06:10 / 2220 04:10), sem desconto. Se a
+    janela de hoje passou com o bot fora, o boot remarca pro dia seguinte —
+    não dispara atrasado no mesmo dia. Os dois planos dividem a mesma fila
+    serial (nunca dois envios ao mesmo tempo).
 
-    Cooldown 24h+2min da etapa 2.000 (2220): next_send_at já nasce
-    segurado até o nao_antes_de do ID; se mesmo assim cair aqui antes
-    da hora, o orquestrador devolve status cooldown/inativa e o dia
-    NÃO é fechado nem descontado — a fila segue pros outros IDs e este
-    dispara no horário dele, ainda no mesmo dia.
+    Cooldown desativado: janela fixa única por dia, sem gate de 24h. Se
+    a assinatura some/é cancelada na hora de disparar, o orquestrador
+    devolve status inativa e o dia NÃO é fechado nem descontado; fora
+    isso cada ID dispara só na sua janela fixa.
     """
     while True:
         if likes_desligados():
@@ -677,17 +678,15 @@ async def watch_autolike1301(bot: Bot, db: Database, orquestrador2220, orquestra
                     resultado = resultados[0] if resultados else None
                     if resultado is None:
                         continue
-                    if getattr(resultado, "status", "") in (
-                        "cooldown", "inativa"
-                    ):
-                        # Segurado pelo cooldown 24h ou removido na
-                        # hora de disparar: não fecha o dia, não
-                        # desconta, não avança next_send_at; próximo
-                        # poll (30s) confere de novo.
+                    if getattr(resultado, "status", "") == "inativa":
+                        # Assinatura removida/cancelada na hora de
+                        # disparar: não fecha o dia, não desconta, não
+                        # avança next_send_at; próximo poll (30s) confere.
                         continue
                     if not resultado.dia_descontado:
                         # Gate/falha/análise: dia não descontado, próxima
-                        # tentativa amanhã 13:01 (não repica o dia todo).
+                        # tentativa na janela do plano no dia seguinte
+                        # (720 06:10 / 2220 04:10, não repica o dia todo).
                         await finish(
                             int(sub["id"]),
                             dia_descontado=False,
@@ -1104,20 +1103,8 @@ async def main() -> None:
         notify_owner=_notify_1301_owner,
         aplicar_dia=_aplicar_dia_1301(db.finish_autolike720_day),
     )
-    for segurado in getattr(db, "cooldown_2220_segurados", []):
-        logger.info(
-            "COOLDOWN2220 boot: sub=%s game=%s segurado até %s BRT "
-            "(etapa 2.000 entregue %s BRT, cooldown 24h+2min)",
-            segurado.get("subscription_id"), segurado.get("game_id"),
-            datetime.fromtimestamp(
-                int(segurado["nao_antes_de"]), BRAZIL_TZ
-            ).strftime("%Y-%m-%d %H:%M:%S"),
-            datetime.fromtimestamp(
-                int(segurado["ultima_etapa2000_em"]), BRAZIL_TZ
-            ).strftime("%Y-%m-%d %H:%M:%S"),
-        )
     if kasane_etapas.configured:
-        logger.info("Auto Like 720/2220 configurados via kasane (rodada 13:01 BRT).")
+        logger.info("Auto Like 720/2220 configurados via kasane (720 06:10 / 2220 04:10 BRT).")
     else:
         logger.warning(
             "Auto Like 720/2220 indisponíveis: falta a chave de serviço "
@@ -1268,7 +1255,7 @@ async def main() -> None:
         name="autosystem-autolike-220-watcher",
     )
     if autosystem_likes_api.enabled:
-        logger.info("Agendador Auto Like 220 via kasane iniciado para 04:10.")
+        logger.info("Agendador Auto Like 220 via kasane iniciado para 04:00.")
     else:
         logger.warning(
             "Auto Like 220 indisponível: falta BOTTG_SERVICE_KEY (kasane)."
@@ -1284,7 +1271,7 @@ async def main() -> None:
         watch_autolike1301(bot, db, autolike2220, autolike720),
         name="autolike720-2220-watcher",
     )
-    logger.info("Agendador Auto Like 720/2220 iniciado (13:01 BRT).")
+    logger.info("Agendador Auto Like 720/2220 iniciado (720 06:10 / 2220 04:10 BRT).")
 
     # One-off 20/12: completa a etapa 2.000 dos 14 barrados no gate
     # antigo (só roda na data, lista fechada, claim no banco).

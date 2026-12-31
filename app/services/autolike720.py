@@ -5,8 +5,9 @@ Desenho fechado (Yosh, 2026-12-15):
   ``provider='kasane720'``; a tabela de tentativas é
   ``autolike720_attempts`` com UNIQUE(subscription_id, data_brt): uma
   tentativa por assinatura por dia, sem retry no mesmo dia.
-- Rodada diária às 13:01 BRT, serial, um ID por vez, com catch-up no
-  mesmo dia (igual ao 2220; nunca remarcar para 04:10).
+- Rodada diária às 06:10 BRT, serial, um ID por vez, janela fixa SEM
+  catch-up (igual ao 2220): janela perdida vai pro dia seguinte, nunca
+  repete no mesmo dia.
 - Etapas seriais, nesta ordem: Scarpe 500 primeiro (kasane
   POST /api/bottg/scarpe quantidade=500, uma vez), depois
   FreeFireLikes 220 (kasane POST /api/bottg/freefirelikes220). Sem
@@ -92,8 +93,28 @@ META_PRIMEIRA_ETAPA = 500
 META_SEGUNDA_ETAPA = 220
 META_TOTAL = META_PRIMEIRA_ETAPA + META_SEGUNDA_ETAPA
 
-# Rodada 13:01 BRT com catch-up: mesmas funções puras do 2220.
-proxima_rodada_720 = proxima_rodada_2220
+# Janela fixa do Auto Like 720: 06:10 BRT (uma por dia, sem catch-up).
+# Reusa as funções puras do 2220, passando a janela do 720.
+RODADA_HORA_720 = 6
+RODADA_MINUTO_720 = 10
+
+
+def rodada_do_dia_720(dia):
+    return rodada_do_dia(dia, RODADA_HORA_720, RODADA_MINUTO_720)
+
+
+def proxima_rodada_720(now):
+    return proxima_rodada_2220(now, RODADA_HORA_720, RODADA_MINUTO_720)
+
+
+def devida_hoje_720(now, *, ultima_data_executada=None, nao_antes_de=None):
+    return devida_hoje(
+        now,
+        ultima_data_executada=ultima_data_executada,
+        nao_antes_de=nao_antes_de,
+        hora=RODADA_HORA_720,
+        minuto=RODADA_MINUTO_720,
+    )
 
 __all__ = [
     "PROVIDER",
@@ -128,6 +149,10 @@ __all__ = [
     "texto_resumo",
     "proxima_rodada_720",
     "rodada_do_dia",
+    "rodada_do_dia_720",
+    "devida_hoje_720",
+    "RODADA_HORA_720",
+    "RODADA_MINUTO_720",
 ]
 
 
@@ -420,7 +445,7 @@ def texto_aviso_cliente(resultado: Resultado720) -> str:
             "",
             "<blockquote expandable>"
             f"{e('conta')} ID: <code>{html.escape(str(resultado.game_id))}</code>\n"
-            f"{e('historico')} Próximo envio automático amanhã às 13:01"
+            f"{e('historico')} Próximo envio automático amanhã às 06:10"
             "</blockquote>",
             titulo_letras("AURORA"),
         ])
@@ -466,7 +491,7 @@ def texto_aviso_cliente(resultado: Resultado720) -> str:
         "AUTO LIKE 720 — ENVIO DE HOJE NÃO FEITO",
         detalhe,
         "Seu dia <b>não foi descontado</b>. A próxima tentativa é amanhã "
-        "às 13:01 (horário de Brasília).",
+        "às 06:10 (horário de Brasília).",
     )
 
 
@@ -963,9 +988,15 @@ def montar_resumo(
         if next_send_at:
             proximo = datetime.fromtimestamp(next_send_at, TZ_BRT)
         elif historico and historico[0]["data_brt"] >= agora_brt.date().isoformat():
-            proximo = rodada_do_dia(agora_brt.date() + timedelta(days=1))
+            proximo = rodada_do_dia_720(agora_brt.date() + timedelta(days=1))
         else:
-            proximo = rodada_do_dia(agora_brt.date())
+            # Sem next_send_at persistido (degenerado): próxima janela fixa
+            # de 06:10. Se a de hoje já passou, amanhã — sem catch-up.
+            hoje = rodada_do_dia_720(agora_brt.date())
+            proximo = (
+                hoje if agora_brt < hoje
+                else rodada_do_dia_720(agora_brt.date() + timedelta(days=1))
+            )
     return {
         "subscription_id": int(assinatura["id"]),
         "game_id": str(assinatura["game_id"]),
@@ -1027,7 +1058,7 @@ def texto_resumo(
     linhas.append("")
     linhas.append("<b>Histórico</b>")
     if not historico:
-        linhas.append("Nenhum envio ainda. O primeiro é às 13:01 "
+        linhas.append("Nenhum envio ainda. O primeiro é às 06:10 "
                       "(horário de Brasília).")
     for item in historico[pagina * por_pagina:(pagina + 1) * por_pagina]:
         dia = date.fromisoformat(item["data_brt"]).strftime("%d/%m/%Y")

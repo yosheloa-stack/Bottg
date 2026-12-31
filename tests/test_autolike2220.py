@@ -1,4 +1,4 @@
-"""Auto Like 2220: SEM gate da Reserva (Yosh 26/12), serial, UNIQUE, 13:01.
+"""Auto Like 2220: SEM gate da Reserva (Yosh 26/12), serial, UNIQUE, 04:10.
 
 Tudo mock: nenhum envio real de likes, nenhum pagamento, nenhuma rede.
 """
@@ -400,27 +400,28 @@ def test_rodada_serial_um_id_por_vez():
     ]
 
 
-# ── horário 13:01 e catch-up ──────────────────────────────────────────
+# ── horário 04:10 e catch-up (funções puras) ──────────────────────────
 
 
-def test_horario_1301_e_catch_up_mesmo_dia():
-    antes = datetime(2026, 12, 15, 12, 59, tzinfo=TZ_BRT)
-    na_hora = datetime(2026, 12, 15, 13, 1, tzinfo=TZ_BRT)
+def test_horario_0410_e_catch_up_mesmo_dia():
+    antes = datetime(2026, 12, 15, 4, 0, tzinfo=TZ_BRT)
+    na_hora = datetime(2026, 12, 15, 4, 10, tzinfo=TZ_BRT)
     tarde = datetime(2026, 12, 15, 18, 30, tzinfo=TZ_BRT)
 
     assert proxima_rodada_2220(antes) == na_hora
     assert proxima_rodada_2220(na_hora) == na_hora + timedelta(days=1)
-    assert proxima_rodada_2220(tarde).hour == 13  # nunca 04:10
+    assert proxima_rodada_2220(tarde).hour == 4  # janela do 2220, nunca 06:10
 
     assert devida_hoje(antes) is False
     assert devida_hoje(na_hora) is True
-    # Boot às 18:30 sem ter rodado: catch-up hoje, não amanhã.
+    # Função pura: às 18:30 sem ter rodado ainda computa "devido hoje".
+    # (No sistema vivo o db.py remarca pro dia seguinte — sem catch-up.)
     assert devida_hoje(tarde) is True
     assert devida_hoje(tarde, ultima_data_executada="2026-12-15") is False
     assert devida_hoje(tarde, ultima_data_executada="2026-12-14") is True
-    # Compra depois das 13:01 só entra amanhã.
+    # Compra depois das 04:10 só entra amanhã.
     assert devida_hoje(
-        tarde, nao_antes_de=datetime(2026, 12, 16, 13, 1, tzinfo=TZ_BRT)
+        tarde, nao_antes_de=datetime(2026, 12, 16, 4, 10, tzinfo=TZ_BRT)
     ) is False
 
 
@@ -555,7 +556,10 @@ def test_resumo_e_texto_paginavel():
     assert resumo["dias_feitos"] == 10
     assert resumo["dias_restantes"] == 20
     assert resumo["total_likes_confirmados"] == 22200
-    assert resumo["proximo_envio"] == AGORA  # rodada de hoje (catch-up)
+    # AGORA (13:01) já passou da janela fixa 04:10 e não há next_send_at
+    # persistido: o fallback aponta a próxima janela futura (amanhã 04:10),
+    # sem catch-up do dia perdido.
+    assert resumo["proximo_envio"] == datetime(2026, 12, 16, 4, 10, tzinfo=TZ_BRT)
     assert resumo["historico"][0]["data_brt"] == "2026-12-14"
 
     pagina0 = texto_resumo(resumo, pagina=0, por_pagina=7)

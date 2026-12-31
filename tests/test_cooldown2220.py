@@ -1,20 +1,21 @@
-"""Cooldown 24h+2min da etapa 2.000 do Bottg 2220 (Yosh, 2026-12-20).
+"""Cooldown da etapa 2.000 do Bottg 2220: DESATIVADO (Yosh, 2026-12-30).
 
-Quem recebeu a etapa 2.000 hoje só recebe de novo 24h depois (+2 min
-de margem): segurado às 13:01, dispara no horário dele ainda no mesmo
-dia, sem desconto pelo adiamento, sem travar a fila serial, sobrevivendo
-restart. Removido não dispara nem é cobrado. Tudo mock, sem rede.
+Com janela fixa única por dia os envios já ficam 24h apart, então não há
+re-like cedo demais a segurar — e um cooldown de 24h+2min cairia logo
+depois da janela e faria pular dia sim/dia não. Estes testes provam que o
+cooldown ficou INERTE: um ID com registro de cooldown ativo dispara normal
+na janela, o finish agenda a próxima janela fixa (sem empurrão), e o boot
+não segura ninguém. Tudo mock, sem rede.
 """
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import aiosqlite
 
-from app.database.db import Database
+from app.database.db import Database, next_autolike_window_epoch
 from app.services.autolike2220 import (
-    STATUS_COOLDOWN,
     STATUS_INATIVA,
     STATUS_PARCIAL,
     TZ_BRT,
@@ -27,6 +28,7 @@ from app.services.autolike2220 import (
     obter_cooldown,
     obter_tentativa,
     registrar_cooldown,
+    sincronizar_cooldown,
 )
 
 # Reenvio real de 20/12/2026: conclusão da etapa 2.000 (BRT, log
@@ -106,12 +108,14 @@ class Cenario:
         )
 
 
-def test_nao_antes_de_24h_mais_2min():
+def test_nao_antes_de_ts_formula_inerte():
+    # A função pura ainda existe (helper inerte), mas não governa mais o
+    # agendamento: nada a chama no caminho de produção.
     entregue = ts("2026-12-20 13:53:39")
     assert nao_antes_de_ts(entregue) == ts("2026-12-21 13:55:39")
 
 
-def test_segurado_1301_dispara_no_horario_sem_descontar_antes():
+def test_sincronizar_cooldown_e_noop():
     async def cenario():
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
@@ -120,60 +124,42 @@ def test_segurado_1301_dispara_no_horario_sem_descontar_antes():
             conn, game_id="181968177", subscription_id=115,
             etapa2000_entregue_em=ts("2026-12-20 13:53:39"),
         )
-        c = Cenario(datetime(2026, 12, 21, 13, 1, tzinfo=TZ_BRT))
-        orq = c.orquestrador(conn)
-        segurado = await orq.executar_dia(assinatura())
-        # 1 segundo antes do nao_antes_de continua segurado
-        c.agora = datetime(2026, 12, 21, 13, 55, 38, tzinfo=TZ_BRT)
-        quase = await orq.executar_dia(assinatura())
-        tentativa = await obter_tentativa(conn, 115, "2026-12-21")
-        eventos_antes = list(c.eventos)
-        # no horário exato dispara, ainda no mesmo dia
-        c.agora = datetime(2026, 12, 21, 13, 55, 39, tzinfo=TZ_BRT)
-        disparou = await orq.executar_dia(assinatura())
-        cooldown = await obter_cooldown(conn, "181968177")
+        segurados = await sincronizar_cooldown(conn)
         await conn.close()
-        return segurado, quase, tentativa, eventos_antes, disparou, \
-            cooldown, c
+        return segurados
 
-    segurado, quase, tentativa, eventos_antes, disparou, cooldown, c = \
-        asyncio.run(cenario())
-    assert segurado.status == STATUS_COOLDOWN
-    assert segurado.cooldown_ate == ts("2026-12-21 13:55:39")
-    assert not segurado.dia_descontado
-    assert quase.status == STATUS_COOLDOWN
-    assert tentativa is None and eventos_antes == []
-    assert disparou.status == STATUS_PARCIAL and disparou.dia_descontado
-    assert disparou.data_brt == "2026-12-21"
+    assert asyncio.run(cenario()) == []
+
+
+def test_cooldown_ativo_dispara_na_janela_mesmo_assim():
+    # ID com cooldown 24h+2min AINDA ativo (venceria só às 13:55) dispara
+    # normal na janela 04:10 — o gate foi removido.
+    async def cenario():
+        conn = await aiosqlite.connect(":memory:")
+        conn.row_factory = aiosqlite.Row
+        await ensure_schema(conn)
+        await registrar_cooldown(
+            conn, game_id="181968177", subscription_id=115,
+            etapa2000_entregue_em=ts("2026-12-20 13:53:39"),
+        )
+        # 04:10:05 BRT: cooldown ainda ativo (nao_antes = 13:55:39)
+        c = Cenario(datetime(2026, 12, 21, 4, 10, 5, tzinfo=TZ_BRT))
+        orq = c.orquestrador(conn)
+        r = await orq.executar_dia(assinatura())
+        tentativa = await obter_tentativa(conn, 115, "2026-12-21")
+        await conn.close()
+        return r, tentativa, c
+
+    r, tentativa, c = asyncio.run(cenario())
+    assert r.status == STATUS_PARCIAL and r.dia_descontado
+    assert r.data_brt == "2026-12-21"
     assert c.eventos == ["reserva:181968177", "userbot:181968177"]
     assert c.aplicados == [(115, "2026-12-21")]  # 1 dia, só na entrega
-    # nova entrega grava o próximo cooldown sozinha
-    assert cooldown["ultima_etapa2000_em"] == ts("2026-12-21 13:55:39")
-    assert cooldown["nao_antes_de"] == ts("2026-12-22 13:57:39")
-    assert "amanhã às 13:57" in c.cliente[-1]
+    assert tentativa is not None
 
 
-def test_fora_do_cooldown_dispara_1301_normal():
-    async def cenario():
-        conn = await aiosqlite.connect(":memory:")
-        conn.row_factory = aiosqlite.Row
-        await ensure_schema(conn)
-        # recebeu anteontem à tarde: cooldown já venceu ontem
-        await registrar_cooldown(
-            conn, game_id="181968177", subscription_id=115,
-            etapa2000_entregue_em=ts("2026-12-19 13:53:39"),
-        )
-        c = Cenario(datetime(2026, 12, 21, 13, 1, tzinfo=TZ_BRT))
-        r = await c.orquestrador(conn).executar_dia(assinatura())
-        await conn.close()
-        return r, c
-
-    r, c = asyncio.run(cenario())
-    assert r.status == STATUS_PARCIAL and r.dia_descontado
-    assert c.eventos == ["reserva:181968177", "userbot:181968177"]
-
-
-def test_segurado_nao_trava_fila_serial():
+def test_rodada_serial_nenhum_segurado():
+    # Nenhum ID é segurado por cooldown: os três disparam, em ordem.
     async def cenario():
         conn = await aiosqlite.connect(":memory:")
         conn.row_factory = aiosqlite.Row
@@ -182,31 +168,28 @@ def test_segurado_nao_trava_fila_serial():
             conn, game_id="181968177", subscription_id=115,
             etapa2000_entregue_em=ts("2026-12-20 13:53:39"),
         )
-        c = Cenario(datetime(2026, 12, 21, 13, 1, tzinfo=TZ_BRT))
-        orq = c.orquestrador(conn)
-        resultados = await orq.executar_rodada([
+        c = Cenario(datetime(2026, 12, 21, 4, 10, 5, tzinfo=TZ_BRT))
+        resultados = await c.orquestrador(conn).executar_rodada([
             assinatura(),
             assinatura(id=200, game_id="111111111"),
             assinatura(id=201, game_id="222222222"),
         ])
-        eventos_1301 = list(c.eventos)
-        c.agora = datetime(2026, 12, 21, 13, 55, 39, tzinfo=TZ_BRT)
-        depois = await orq.executar_rodada([assinatura()])
         await conn.close()
-        return resultados, eventos_1301, depois, c
+        return resultados, c
 
-    resultados, eventos_1301, depois, c = asyncio.run(cenario())
+    resultados, c = asyncio.run(cenario())
     assert [r.status for r in resultados] == [
-        STATUS_COOLDOWN, STATUS_PARCIAL, STATUS_PARCIAL]
-    assert eventos_1301 == [
+        STATUS_PARCIAL, STATUS_PARCIAL, STATUS_PARCIAL]
+    assert c.eventos == [
+        "reserva:181968177", "userbot:181968177",
         "reserva:111111111", "userbot:111111111",
         "reserva:222222222", "userbot:222222222",
     ]
-    assert depois[0].status == STATUS_PARCIAL
-    assert c.eventos[-2:] == ["reserva:181968177", "userbot:181968177"]
 
 
-def test_restart_no_meio_do_adiamento_nao_perde_nem_duplica(tmp_path):
+def test_restart_dispara_uma_vez_so(tmp_path):
+    # Cooldown gravado sobrevive restart, mas não segura: o ID dispara uma
+    # única vez na janela (dedup por dia), não repete.
     path = str(tmp_path / "cooldown.db")
 
     async def cenario():
@@ -218,27 +201,18 @@ def test_restart_no_meio_do_adiamento_nao_perde_nem_duplica(tmp_path):
             etapa2000_entregue_em=ts("2026-12-20 13:53:39"),
         )
         await conn.close()
-        # restart durante o adiamento: cooldown continua gravado
+        # restart: cooldown continua gravado (inerte)
         conn = await aiosqlite.connect(path)
         conn.row_factory = aiosqlite.Row
         await ensure_schema(conn)
-        c = Cenario(datetime(2026, 12, 21, 13, 1, tzinfo=TZ_BRT))
-        orq = c.orquestrador(conn)
-        segurado = await orq.executar_dia(assinatura())
-        # outro restart depois das 13:55: dispara uma vez só
-        await conn.close()
-        conn = await aiosqlite.connect(path)
-        conn.row_factory = aiosqlite.Row
-        await ensure_schema(conn)
-        c.agora = datetime(2026, 12, 21, 14, 0, tzinfo=TZ_BRT)
+        c = Cenario(datetime(2026, 12, 21, 4, 10, 5, tzinfo=TZ_BRT))
         orq = c.orquestrador(conn)
         r1 = await orq.executar_dia(assinatura())
         r2 = await orq.executar_dia(assinatura())
         await conn.close()
-        return segurado, r1, r2, c
+        return r1, r2, c
 
-    segurado, r1, r2, c = asyncio.run(cenario())
-    assert segurado.status == STATUS_COOLDOWN
+    r1, r2, c = asyncio.run(cenario())
     assert r1.status == STATUS_PARCIAL and r1.dia_descontado
     assert r2.ja_existia
     assert c.eventos == ["reserva:181968177", "userbot:181968177"]
@@ -254,7 +228,7 @@ def test_removido_nao_dispara_nem_e_cobrado():
             conn, game_id="181968177", subscription_id=115,
             etapa2000_entregue_em=ts("2026-12-20 13:53:39"),
         )
-        c = Cenario(datetime(2026, 12, 21, 14, 0, tzinfo=TZ_BRT))
+        c = Cenario(datetime(2026, 12, 21, 4, 10, 5, tzinfo=TZ_BRT))
         r = await c.orquestrador(conn).executar_dia(
             assinatura(status="cancelled"))
         tentativa = await obter_tentativa(conn, 115, "2026-12-21")
@@ -267,42 +241,37 @@ def test_removido_nao_dispara_nem_e_cobrado():
     assert c.cliente == []
 
 
-def test_backfill_boot_segura_os_10_ativos_e_ignora_encerrado(tmp_path):
-    """Estado real pós-reenvio 20/12: 10 ativos com next 21/12 13:01 e
-    1 encerrado; restart semeia o cooldown das tentativas e empurra
-    cada ativo pro mesmo horário de hoje + 2 min, ainda amanhã."""
+def test_boot_nao_segura_ninguem_com_cooldown_ativo(tmp_path):
+    """Boot: mesmo com cooldown 24h+2min ativo em todos os IDs, nenhuma
+    assinatura é segurada — cada ativa fica na janela fixa 04:10.
+    Encerrado/cancelado intocado. Prova que o boot não empurra nada.
+    """
     path = str(tmp_path / "bot.db")
-    amanha_1301 = ts("2026-12-21 13:01:00")
+    W = next_autolike_window_epoch("reserva2220")   # próxima janela 04:10
+    # Entrega ~24h antes da janela (+5 min): cooldown = entrega+24h2min =
+    # W+420s, ATIVO e depois da janela. Sob o desenho antigo isso seguraria.
+    base_entrega = W - 24 * 3600 + 300
 
     async def monta():
         db = Database(path)
         await db.connect()
-        for sub_id, game_id, hora, restam in REENVIO_20_12:
+        for i, (sub_id, game_id, _hora, restam) in enumerate(REENVIO_20_12):
+            entrega = base_entrega + i * 22
             await db.db.execute(
                 "INSERT INTO ffhub_autolike_subscriptions "
                 "(id, order_id, user_id, game_id, days_total, sends_done, "
                 "next_send_at, status, provider, created_at, updated_at) "
                 "VALUES (?, ?, 4242, ?, ?, ?, ?, ?, 'reserva2220', ?, ?)",
                 (sub_id, 1000 + sub_id, game_id, restam + 4, 4,
-                 amanha_1301 if restam else 0,
+                 (W if restam else 0),
                  "active" if restam else "completed",
-                 ts("2026-12-15 10:00:00"), ts("2026-12-20 13:57:30")),
+                 base_entrega - 5 * 24 * 3600, entrega),
             )
-            tent = await criar_tentativa(
-                db.db, subscription_id=sub_id, data_brt="2026-12-20",
-                game_id=game_id, user_id=4242,
-                chave_idempotencia=chave_idempotencia_2220(
-                    sub_id, "2026-12-20"),
-                agora_ts=ts("2026-12-20 13:01:00"),
+            await registrar_cooldown(
+                db.db, game_id=game_id, subscription_id=sub_id,
+                etapa2000_entregue_em=entrega,
             )
-            await atualizar_tentativa(
-                db.db, tent["id"], agora_ts=ts(f"2026-12-20 {hora}"),
-                status=STATUS_PARCIAL, etapa="concluida",
-                reserva_entrou=210, scarpe_entrou=1860,
-                total_entrou=2070, dia_descontado=1,
-                concluido_em=ts(f"2026-12-20 {hora}"),
-            )
-        # removidos do reenvio: sem tentativa entregue, nada segurado
+        # cancelados: sem cooldown, agenda intocada
         for sub_id, game_id in ((134, "18719979"), (135, "207546813"),
                                 (136, "2202177540")):
             await db.db.execute(
@@ -311,32 +280,9 @@ def test_backfill_boot_segura_os_10_ativos_e_ignora_encerrado(tmp_path):
                 "next_send_at, status, provider, created_at, updated_at) "
                 "VALUES (?, ?, 4242, ?, 5, 4, 0, 'cancelled', "
                 "'reserva2220', ?, ?)",
-                (sub_id, 1000 + sub_id, game_id, ts("2026-12-15 10:00:00"),
-                 ts("2026-12-20 13:30:00")),
+                (sub_id, 1000 + sub_id, game_id,
+                 base_entrega, base_entrega),
             )
-        # aplicar_dia falhou: entregue hoje, next ainda devido hoje;
-        # boot NÃO empurra (watcher reconcilia o dia primeiro)
-        await db.db.execute(
-            "INSERT INTO ffhub_autolike_subscriptions "
-            "(id, order_id, user_id, game_id, days_total, sends_done, "
-            "next_send_at, status, provider, created_at, updated_at) "
-            "VALUES (140, 1140, 4242, '555000111', 10, 4, ?, 'active', "
-            "'reserva2220', ?, ?)",
-            (ts("2026-12-20 13:01:00"), ts("2026-12-15 10:00:00"),
-             ts("2026-12-20 13:53:39")),
-        )
-        tent = await criar_tentativa(
-            db.db, subscription_id=140, data_brt="2026-12-20",
-            game_id="555000111", user_id=4242,
-            chave_idempotencia=chave_idempotencia_2220(140, "2026-12-20"),
-            agora_ts=ts("2026-12-20 13:01:00"),
-        )
-        await atualizar_tentativa(
-            db.db, tent["id"], agora_ts=ts("2026-12-20 13:53:39"),
-            status=STATUS_PARCIAL, etapa="concluida", reserva_entrou=215,
-            scarpe_entrou=1869, total_entrou=2084, dia_descontado=1,
-            concluido_em=ts("2026-12-20 13:53:39"),
-        )
         await db.db.commit()
         await db.close()
 
@@ -347,41 +293,39 @@ def test_backfill_boot_segura_os_10_ativos_e_ignora_encerrado(tmp_path):
         subs = {}
         for sub_id, *_ in REENVIO_20_12:
             subs[sub_id] = await db.get_autolike_subscription(sub_id)
-        cooldowns = {}
-        for _sub, game_id, _hora, _r in REENVIO_20_12:
-            cooldowns[game_id] = await obter_cooldown(db.db, game_id)
-        removidos = [
-            await obter_cooldown(db.db, g)
-            for g in ("18719979", "207546813", "2202177540")
-        ]
-        reconciliar = await db.get_autolike_subscription(140)
+        cancelados = {
+            g: await db.get_autolike_subscription(sid)
+            for sid, g in ((134, "18719979"), (135, "207546813"),
+                           (136, "2202177540"))
+        }
         await db.close()
-        return segurados, subs, cooldowns, removidos, reconciliar
+        return segurados, subs, cancelados
 
     asyncio.run(monta())
-    segurados, subs, cooldowns, removidos, reconciliar = \
-        asyncio.run(restart())
-    assert reconciliar["next_send_at"] == ts("2026-12-20 13:01:00")
+    segurados, subs, cancelados = asyncio.run(restart())
 
-    assert len(segurados) == 10
-    for sub_id, game_id, hora, restam in REENVIO_20_12:
-        esperado = ts(f"2026-12-20 {hora}") + 24 * 3600 + 120
-        assert cooldowns[game_id]["nao_antes_de"] == esperado
+    # Boot é no-op de cooldown: ninguém segurado.
+    assert segurados == []
+    for sub_id, game_id, _hora, restam in REENVIO_20_12:
         if restam:
-            assert subs[sub_id]["next_send_at"] == esperado
+            # ativa: fica na janela fixa 04:10, cooldown ativo NÃO empurra
+            assert subs[sub_id]["next_send_at"] == W
             assert subs[sub_id]["status"] == "active"
         else:
-            # plano encerrado: fora de amanhã, agenda intocada
             assert subs[sub_id]["next_send_at"] == 0
             assert subs[sub_id]["status"] == "completed"
-    assert removidos == [None, None, None]
-    # ordem serial de amanhã = ordem do reenvio de hoje
-    assert [s["subscription_id"] for s in segurados] == [
-        115, 119, 120, 122, 124, 125, 129, 131, 132, 133]
+    for cancelado in cancelados.values():
+        assert cancelado["next_send_at"] == 0
+        assert cancelado["status"] == "cancelled"
 
 
-def test_finish_2220_agenda_no_cooldown_e_720_nao(tmp_path):
+def test_finish_nao_empurra_pro_cooldown_nem_2220_nem_720(tmp_path):
+    # finish com cooldown ativo gravado pro mesmo ID -> ambos agendam a
+    # própria janela fixa (2220 04:10 / 720 06:10), sem empurrão.
     path = str(tmp_path / "bot.db")
+    W2220 = next_autolike_window_epoch("reserva2220")
+    # cooldown ATIVO que, no desenho antigo, empurraria o 2220 pra W2220+5min
+    etapa = W2220 + 300 - (24 * 3600 + 120)
 
     async def cenario():
         db = Database(path)
@@ -390,20 +334,23 @@ def test_finish_2220_agenda_no_cooldown_e_720_nao(tmp_path):
             401, 7, "181968177", 10)
         sub720, _ = await db.create_autolike720_subscription(
             402, 7, "181968177", 10)
-        nao_antes = await registrar_cooldown(
+        await registrar_cooldown(
             db.db, game_id="181968177", subscription_id=sub2220,
-            etapa2000_entregue_em=int(
-                (datetime.now(TZ_BRT) - timedelta(hours=1)).timestamp()),
+            etapa2000_entregue_em=etapa,
         )
         fim2220 = await db.finish_autolike2220_day(
             sub2220, dia_descontado=True, likes_sent=2075)
         fim720 = await db.finish_autolike720_day(
             sub720, dia_descontado=True, likes_sent=720)
         await db.close()
-        return nao_antes, fim2220, fim720
+        return fim2220, fim720
 
-    nao_antes, fim2220, fim720 = asyncio.run(cenario())
-    assert fim2220["next_send_at"] == nao_antes
-    assert fim720["next_send_at"] < nao_antes
-    hora720 = datetime.fromtimestamp(fim720["next_send_at"], TZ_BRT)
-    assert (hora720.hour, hora720.minute) == (13, 1)
+    fim2220, fim720 = asyncio.run(cenario())
+    # 2220: janela fixa 04:10, cooldown ignorado (não é empurrado).
+    assert fim2220["next_send_at"] == next_autolike_window_epoch("reserva2220")
+    h2220 = datetime.fromtimestamp(fim2220["next_send_at"], TZ_BRT)
+    assert (h2220.hour, h2220.minute) == (4, 10)
+    # 720: janela fixa 06:10.
+    assert fim720["next_send_at"] == next_autolike_window_epoch("kasane720")
+    h720 = datetime.fromtimestamp(fim720["next_send_at"], TZ_BRT)
+    assert (h720.hour, h720.minute) == (6, 10)

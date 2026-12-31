@@ -297,49 +297,65 @@ ON autolike_removals(subscription_id, created_at);
 
 
 BRAZIL_TZ = ZoneInfo("America/Sao_Paulo")
-# Horário fixo (Brasília) de entrega dos Auto Like 220 e 500.
-AUTOLIKE_SEND_HOUR = 4
-AUTOLIKE_SEND_MINUTE = 10
-# Envio com 0 likes (ID já no limite do dia): nova tentativa 3 h depois,
-# até as 11:00; depois disso fica para a janela do dia seguinte.
-AUTOLIKE_ZERO_RETRY_DELAY = 3 * 60 * 60
-AUTOLIKE_ZERO_LAST_RETRY_HOUR = 11
-# Auto Like 2220: rodada própria às 13:01 BRT (nunca remarcar pra 04:10).
-AUTOLIKE2220_SEND_HOUR = 13
-AUTOLIKE2220_SEND_MINUTE = 1
+# Horário fixo (Brasília) de entrega de cada Auto Like — uma janela única
+# por dia, por modalidade. Sem catch-up e sem retry no mesmo dia: se não
+# enviar na janela (bot fora, cooldown, falha, 0 likes), fica para a janela
+# do dia seguinte. Nunca repete envio no mesmo dia.
+AUTOLIKE_WINDOWS: dict[str, tuple[int, int]] = {
+    "autosystem": (4, 0),     # Auto Like 220  -> 04:00
+    "ffhub": (5, 0),          # Auto Like 500  -> 05:00
+    "reserva2220": (4, 10),   # Auto Like 2220 -> 04:10
+    "kasane720": (6, 10),     # Auto Like 720  -> 06:10
+}
+# Provider desconhecido/legado (ex.: 2.000 reservado antigo, relatórios): 04:10.
+AUTOLIKE_DEFAULT_WINDOW: tuple[int, int] = (4, 10)
 
 
-def next_autolike_send_epoch(now_ts: int | None = None) -> int:
-    now = datetime.fromtimestamp(
-        int(now_ts or time.time()),
-        BRAZIL_TZ,
-    )
-    target = now.replace(hour=AUTOLIKE_SEND_HOUR, minute=AUTOLIKE_SEND_MINUTE, second=0, microsecond=0)
+def _autolike_window(provider: str | None) -> tuple[int, int]:
+    return AUTOLIKE_WINDOWS.get(str(provider or ""), AUTOLIKE_DEFAULT_WINDOW)
+
+
+def next_autolike_window_epoch(
+    provider: str | None = None, now_ts: int | None = None
+) -> int:
+    """Próxima janela fixa do provider, estritamente depois de agora.
+
+    Se a janela de hoje ainda não passou, devolve hoje; se já passou (ou é
+    agora), devolve o dia seguinte. É isto que garante "sem catch-up": um
+    envio perdido nunca dispara atrasado — cai na janela do dia seguinte.
+    """
+    now = datetime.fromtimestamp(int(now_ts or time.time()), BRAZIL_TZ)
+    hour, minute = _autolike_window(provider)
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if now >= target:
         target += timedelta(days=1)
     return int(target.timestamp())
+
+
+def autolike_window_due_epoch(
+    provider: str | None = None, now_ts: int | None = None
+) -> int:
+    """Janela de hoje do provider (compra antes da janela entra hoje)."""
+    now = datetime.fromtimestamp(int(now_ts or time.time()), BRAZIL_TZ)
+    hour, minute = _autolike_window(provider)
+    return int(
+        now.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
+    )
+
+
+# Compat: nomes antigos. next_autolike_send_epoch = janela legada 04:10
+# (2.000 reservado antigo e telas de relatório). As modalidades 220/500/
+# 2220/720 passam o provider explicitamente via next_autolike_window_epoch.
+def next_autolike_send_epoch(now_ts: int | None = None) -> int:
+    return next_autolike_window_epoch(None, now_ts)
 
 
 def next_autolike2220_send_epoch(now_ts: int | None = None) -> int:
-    """Próxima rodada 13:01 BRT estritamente depois de agora."""
-    now = datetime.fromtimestamp(int(now_ts or time.time()), BRAZIL_TZ)
-    target = now.replace(
-        hour=AUTOLIKE2220_SEND_HOUR, minute=AUTOLIKE2220_SEND_MINUTE,
-        second=0, microsecond=0,
-    )
-    if now >= target:
-        target += timedelta(days=1)
-    return int(target.timestamp())
+    return next_autolike_window_epoch("reserva2220", now_ts)
 
 
 def autolike2220_due_epoch(now_ts: int | None = None) -> int:
-    """Horário da rodada de hoje (13:01 BRT), para catch-up no mesmo dia."""
-    now = datetime.fromtimestamp(int(now_ts or time.time()), BRAZIL_TZ)
-    target = now.replace(
-        hour=AUTOLIKE2220_SEND_HOUR, minute=AUTOLIKE2220_SEND_MINUTE,
-        second=0, microsecond=0,
-    )
-    return int(target.timestamp())
+    return autolike_window_due_epoch("reserva2220", now_ts)
 
 
 def _serialized(method):
@@ -444,20 +460,34 @@ class Database:
                 "ADD COLUMN region TEXT"
             )
 
-        # Planos 220/500 ativos seguem a janela fixa das 04:10. O 2220
-        # (provider reserva2220) e o 720 (provider kasane720) têm rodada
-        # própria 13:01 e NUNCA são remarcados aqui — senão todo restart
-        # jogaria os dois pras 04:10.
+        # Sem catch-up: no boot, toda assinatura ativa é remarcada para a
+        # PRÓXIMA janela fixa da sua modalidade (hoje se ainda não passou,
+        # senão amanhã) — 220=04:00, 500=05:00, 2220=04:10, 720=06:10. Um
+        # envio perdido enquanto o bot estava fora nunca dispara atrasado:
+        # fica para a janela do dia seguinte. Cooldown desativado: nada é
+        # empurrado para além da janela fixa.
         now_ts = int(time.time())
-        next_send = next_autolike_send_epoch(now_ts)
         await self._db.execute(
             """
             UPDATE ffhub_autolike_subscriptions
-            SET next_send_at = ?, updated_at = ?
-            WHERE status = 'active' AND next_send_at > ?
-              AND provider NOT IN ('reserva2220', 'kasane720')
+            SET next_send_at = CASE provider
+                    WHEN 'autosystem'  THEN ?
+                    WHEN 'ffhub'       THEN ?
+                    WHEN 'reserva2220' THEN ?
+                    WHEN 'kasane720'   THEN ?
+                    ELSE ?
+                END,
+                updated_at = ?
+            WHERE status = 'active' AND next_send_at > 0
             """,
-            (next_send, now_ts, now_ts),
+            (
+                next_autolike_window_epoch("autosystem", now_ts),
+                next_autolike_window_epoch("ffhub", now_ts),
+                next_autolike_window_epoch("reserva2220", now_ts),
+                next_autolike_window_epoch("kasane720", now_ts),
+                next_autolike_window_epoch(None, now_ts),
+                now_ts,
+            ),
         )
 
         # payment_id único: um pagamento MP não pode pertencer a dois pedidos.
@@ -541,9 +571,8 @@ class Database:
                 recuperar_processando as _recuperar_2220,
             )
 
-            # ensure também sincroniza o cooldown 24h da etapa 2.000:
-            # semeia das entregas gravadas e empurra next_send_at de
-            # quem ainda está dentro das 24h+2min (sobrevive restart).
+            # ensure_schema cria as tabelas do 2220. Cooldown desativado:
+            # o boot não segura mais nenhuma assinatura (retorna []).
             self.cooldown_2220_segurados = await _ensure_2220(self._db)
             self.tentativas_2220_analise = await _recuperar_2220(
                 self._db, agora_ts=int(time.time())
@@ -2695,11 +2724,12 @@ class Database:
     async def create_autolike2220_subscription(
         self, order_id: int, user_id: int, game_id: str, days_total: int,
     ) -> tuple[int, bool]:
-        """Assinatura 2220 (provider reserva2220), rodada 13:01 BRT.
+        """Assinatura 2220 (provider reserva2220), janela fixa 04:10 BRT.
 
-        Se a compra foi antes das 13:01, primeiro envio hoje; depois, amanhã
-        (catch-up do scheduler cobre restart no mesmo dia sem duplicar,
-        pela tabela de tentativas UNIQUE(assinatura, data)).
+        Se a compra foi antes das 04:10, primeiro envio hoje; depois, amanhã.
+        Sem catch-up: janela perdida (restart depois das 04:10) vai pro dia
+        seguinte, remarcada no boot. A tabela de tentativas
+        UNIQUE(assinatura, data) impede qualquer envio duplo no mesmo dia.
         """
         now = int(time.time())
         due_today = autolike2220_due_epoch(now)
@@ -2708,17 +2738,9 @@ class Database:
             provider="reserva2220", order_id=order_id, user_id=user_id,
             game_id=game_id, days_total=days_total, next_send_at=next_send,
         )
-        # Recompra do mesmo ID dentro do cooldown 24h da etapa 2.000:
-        # agenda nasce segurada até o nao_antes_de do ID.
-        nao_antes = await self.cooldown2220_nao_antes_de(str(game_id))
-        if nao_antes and int(nao_antes) > now:
-            await self.db.execute(
-                "UPDATE ffhub_autolike_subscriptions "
-                "SET next_send_at = MAX(next_send_at, ?) "
-                "WHERE id = ? AND status = 'active' AND next_send_at > 0",
-                (int(nao_antes), int(sub_id)),
-            )
-            await self.db.commit()
+        # Janela fixa única: sem cooldown. A assinatura dispara só na janela
+        # 04:10; envios ficam naturalmente 24h apart, então não há re-like
+        # cedo demais a segurar.
         return sub_id, merged
 
     async def autolike2220_subscriptions_for(
@@ -2771,21 +2793,12 @@ class Database:
             return None
         next_send_at = int(sub.get("next_send_at") or 0)
         if sub.get("status") != "active" or next_send_at <= 0:
-            if str(sub.get("provider") or "") in ("reserva2220", "kasane720"):
-                due_today = autolike2220_due_epoch(now)
-                next_send_at = (
-                    due_today if now < due_today
-                    else next_autolike2220_send_epoch(now)
-                )
-            else:
-                next_send_at = next_autolike_send_epoch(now)
-        if str(sub.get("provider") or "") == "reserva2220":
-            # Reativar/somar dias não fura o cooldown 24h do ID.
-            nao_antes = await self.cooldown2220_nao_antes_de(
-                str(sub.get("game_id") or "")
+            _prov = str(sub.get("provider") or "")
+            due_today = autolike_window_due_epoch(_prov, now)
+            next_send_at = (
+                due_today if now < due_today
+                else next_autolike_window_epoch(_prov, now)
             )
-            if nao_antes:
-                next_send_at = max(next_send_at, int(nao_antes))
         cur = await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET days_total = days_total + ?, status = 'active', "
@@ -2831,8 +2844,8 @@ class Database:
         likes_before: int | None = None, likes_after: int | None = None,
         likes_sent: int = 0,
     ) -> dict[str, Any] | None:
-        """Fecha o dia do 2220: agenda próxima 13:01 e, só com entrega
-        confirmada (dia_descontado), conta 1 dia e grava histórico."""
+        """Fecha o dia do 2220: agenda a próxima janela 04:10 e, só com
+        entrega confirmada (dia_descontado), conta 1 dia e grava histórico."""
         now = int(time.time())
         async with self.db.execute(
             "SELECT * FROM ffhub_autolike_subscriptions WHERE id = ?",
@@ -2847,15 +2860,10 @@ class Database:
             status = "cancelled"
         else:
             status = "completed" if sends_done >= days_total else "active"
-        next_send_at = 0 if status != "active" else next_autolike2220_send_epoch(now)
-        if status == "active" and str(row["provider"] or "") == "reserva2220":
-            # Cooldown 24h+2min da etapa 2.000: próxima rodada nunca
-            # antes do nao_antes_de do ID (só 2220; 720 não tem isso).
-            nao_antes = await self.cooldown2220_nao_antes_de(
-                str(row["game_id"])
-            )
-            if nao_antes:
-                next_send_at = max(next_send_at, int(nao_antes))
+        next_send_at = (
+            0 if status != "active"
+            else next_autolike_window_epoch(str(row["provider"] or ""), now)
+        )
         await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions SET sends_done = ?, "
             "last_sent_at = ?, next_send_at = ?, status = ?, last_result = ?, "
@@ -2883,14 +2891,15 @@ class Database:
     async def create_autolike720_subscription(
         self, order_id: int, user_id: int, game_id: str, days_total: int,
     ) -> tuple[int, bool]:
-        """Assinatura 720 (provider kasane720), rodada 13:01 BRT.
+        """Assinatura 720 (provider kasane720), janela fixa 06:10 BRT.
 
-        Mesma regra do 2220: compra antes das 13:01 entra hoje; depois,
-        amanhã. Recompra mesmo usuário+ID+plano soma dias (nunca duplica).
+        Mesma regra do 2220, janela 06:10: compra antes das 06:10 entra hoje;
+        depois, amanhã. Sem catch-up (janela perdida vai pro dia seguinte).
+        Recompra mesmo usuário+ID+plano soma dias (nunca duplica).
         """
         now = int(time.time())
-        due_today = autolike2220_due_epoch(now)
-        next_send = due_today if now < due_today else next_autolike2220_send_epoch(now)
+        due_today = autolike_window_due_epoch("kasane720", now)
+        next_send = due_today if now < due_today else next_autolike_window_epoch("kasane720", now)
         return await self._create_autolike_subscription(
             provider="kasane720", order_id=order_id, user_id=user_id,
             game_id=game_id, days_total=days_total, next_send_at=next_send,
@@ -2953,7 +2962,7 @@ class Database:
         likes_before: int | None = None, likes_after: int | None = None,
         likes_sent: int = 0,
     ) -> dict[str, Any] | None:
-        """Fecha o dia do 720: mesma mecânica 13:01 do 2220."""
+        """Fecha o dia do 720: mesma mecânica do 2220, janela 06:10."""
         return await self.finish_autolike2220_day(
             subscription_id,
             dia_descontado=dia_descontado,
@@ -2974,7 +2983,7 @@ class Database:
         sub_id, _merged = await self._create_autolike_subscription(
             provider="ffhub", order_id=order_id, user_id=user_id,
             game_id=game_id, days_total=days_total,
-            next_send_at=next_autolike_send_epoch(),
+            next_send_at=next_autolike_window_epoch("ffhub"),
         )
         return sub_id
 
@@ -3039,7 +3048,7 @@ class Database:
                 int(user_id),
                 str(game_id),
                 days_total,
-                next_autolike_send_epoch(now),
+                next_autolike_window_epoch("ffhub", now),
                 int(notify_chat_id) if notify_chat_id is not None else None,
                 int(notify_thread_id) if notify_thread_id is not None else None,
                 now,
@@ -3455,11 +3464,17 @@ class Database:
 
     async def reserve_ffhub_autolike_attempt(self, subscription_id: int) -> None:
         now = int(time.time())
+        async with self.db.execute(
+            "SELECT provider FROM ffhub_autolike_subscriptions WHERE id = ?",
+            (subscription_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        provider = str(row["provider"] or "") if row else ""
         await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET next_send_at = ?, updated_at = ? "
             "WHERE id = ? AND status = 'active' AND sends_done < days_total",
-            (next_autolike_send_epoch(now), now, subscription_id),
+            (next_autolike_window_epoch(provider, now), now, subscription_id),
         )
         await self.db.commit()
 
@@ -3493,10 +3508,8 @@ class Database:
 
         if status != "active":
             next_send_at = 0
-        elif str(row["provider"]) in ("reserva2220", "kasane720"):
-            next_send_at = next_autolike2220_send_epoch(now)
         else:
-            next_send_at = next_autolike_send_epoch(now)
+            next_send_at = next_autolike_window_epoch(str(row["provider"] or ""), now)
 
         sent_value = max(0, int(likes_sent or 0))
         before_value = int(likes_before) if likes_before is not None else None
@@ -3547,15 +3560,22 @@ class Database:
     async def retry_ffhub_autolike_later(
         self, subscription_id: int, result_text: str = "", delay_seconds: int = 900
     ) -> None:
-        # Mesmo em falha, não foge da janela fixa: tenta novamente às 04:10
-        # do próximo dia e mantém a entrega pendente no total do plano.
+        # Sem retry no mesmo dia: a próxima tentativa é a janela fixa do dia
+        # seguinte da modalidade. A entrega segue pendente no total do plano.
+        # (delay_seconds mantido por compatibilidade de assinatura; ignorado.)
         now = int(time.time())
+        async with self.db.execute(
+            "SELECT provider FROM ffhub_autolike_subscriptions WHERE id = ?",
+            (subscription_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        provider = str(row["provider"] or "") if row else ""
         await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET next_send_at = ?, last_result = ?, updated_at = ? "
             "WHERE id = ? AND status = 'active' AND sends_done < days_total",
             (
-                next_autolike_send_epoch(now),
+                next_autolike_window_epoch(provider, now),
                 result_text,
                 now,
                 subscription_id,
@@ -3567,22 +3587,21 @@ class Database:
         self,
         subscription_id: int,
         result_text: str = "",
-        *,
-        retry_delay: int = AUTOLIKE_ZERO_RETRY_DELAY,
-        last_retry_hour: int = AUTOLIKE_ZERO_LAST_RETRY_HOUR,
     ) -> int | None:
         """Envio que voltou com 0 likes: não conta como entrega do plano.
 
-        Tenta de novo algumas horas depois no mesmo dia; passado o horário
-        limite, deixa para a janela fixa do dia seguinte. Devolve o horário
-        da próxima tentativa (epoch) ou None se a assinatura não está ativa.
+        Sem retry no mesmo dia: a próxima tentativa é a janela fixa do dia
+        seguinte da modalidade. Devolve o horário da próxima tentativa
+        (epoch) ou None se a assinatura não está ativa.
         """
         now = int(time.time())
-        now_br = datetime.fromtimestamp(now, BRAZIL_TZ)
-        if now_br.hour < last_retry_hour:
-            next_at = now + int(retry_delay)
-        else:
-            next_at = next_autolike_send_epoch(now)
+        async with self.db.execute(
+            "SELECT provider FROM ffhub_autolike_subscriptions WHERE id = ?",
+            (subscription_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        provider = str(row["provider"] or "") if row else ""
+        next_at = next_autolike_window_epoch(provider, now)
         cur = await self.db.execute(
             "UPDATE ffhub_autolike_subscriptions "
             "SET next_send_at = ?, last_result = ?, updated_at = ? "
@@ -3602,7 +3621,7 @@ class Database:
         sub_id, _merged = await self._create_autolike_subscription(
             provider="autosystem", order_id=order_id, user_id=user_id,
             game_id=game_id, days_total=days_total,
-            next_send_at=next_autolike_send_epoch(),
+            next_send_at=next_autolike_window_epoch("autosystem"),
         )
         return sub_id
 

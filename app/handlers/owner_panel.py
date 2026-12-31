@@ -51,8 +51,8 @@ PAGE_SIZE = 8
 MAIN_PRODUCTS: list[tuple[str, str, str]] = [
     ("autolike220", "Auto Like 220 (por dia)", "Preço de 1 dia do Auto Like 220. Fonte: FreeFireLikes via kasane. O total do plano é este valor vezes os dias."),
     ("autolike500", "Auto Like 500 (por dia)", "Preço de 1 dia do Auto Like 500/1000. Fonte: FFHub via kasane. O total do plano é este valor vezes os dias."),
-    ("autolike720", "Auto Like 720 (por dia)", "Preço de 1 dia do Auto Like 720 (envio às 13:01). Fonte: Scarpe 500 + FreeFireLikes 220. O Scarpe usa o usuário/senha do Like System de Chaves e URLs quando preenchidos; vazios, entrega via kasane. O total do plano é este valor vezes os dias."),
-    ("autolike2220", "Auto Like 2220 (por dia)", "Preço de 1 dia do Auto Like 2220 (envio às 13:01). Fonte: Reserva 220 (gate medido) + userbot FFD 2.000, via kasane. O total do plano é este valor vezes os dias."),
+    ("autolike720", "Auto Like 720 (por dia)", "Preço de 1 dia do Auto Like 720 (envio às 06:10). Fonte: Scarpe 500 + FreeFireLikes 220. O Scarpe usa o usuário/senha do Like System de Chaves e URLs quando preenchidos; vazios, entrega via kasane. O total do plano é este valor vezes os dias."),
+    ("autolike2220", "Auto Like 2220 (por dia)", "Preço de 1 dia do Auto Like 2220 (envio às 04:10). Fonte: Reserva 220 (gate medido) + userbot FFD 2.000, via kasane. O total do plano é este valor vezes os dias."),
     ("passe", "Passe de Elite (legado)", "Fora da venda local: Passe vende pela Loja de produtos kasane. Preço só de pedidos antigos."),
     ("vip_access", "VIP (30 dias)", "Preço do VIP que libera o /like sem limite semanal."),
     ("reseller_access", "Acesso Revenda", "Preço único para ativar a tabela de revendedor."),

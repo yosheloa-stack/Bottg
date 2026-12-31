@@ -348,7 +348,7 @@ def test_textos_es_en_das_telas_novas_existem():
             assert STRINGS[lang][key].strip()
     assert t("es", "btn_my_sends") == "Mis envíos"
     assert t("en", "btn_my_sends") == "My sends"
-    assert "13:01" in t("es", "confirm_2220_body", days=1, unit="14,00",
+    assert "04:10" in t("es", "confirm_2220_body", days=1, unit="14,00",
                         total="14,00", balance="0,00")
     pt_lines = {line[0] for line in LINES}
     for expected in ("Meus envios", "Minha conta", "Diamantes e itens"):
@@ -412,7 +412,7 @@ def test_confirmacao_2220_quanto_falta_e_botao_saldo():
             target, _FakeCatalogDb(balance_cents=500), _fake_config(True), days=2
         )
     )
-    assert "2.220 likes/dia às 13:01" in target.text
+    assert "2.220 likes/dia às 04:10" in target.text
     assert "Total: <b>R$ 28,00</b>" in target.text
     assert "faltam <b>R$ 23,00</b>" in target.text
     cbs = callbacks(target.markup)

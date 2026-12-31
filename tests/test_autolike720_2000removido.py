@@ -645,9 +645,9 @@ def test_ls_api_key_zero_no_codigo():
     assert offenders == []
 
 
-# ── banco: assinatura 720, recompra soma, boot não remarca ────────────
+# ── banco: assinatura 720, recompra soma, boot remarca pra janela 06:10 ──
 
-def test_db_720_recompra_soma_dias_e_boot_mantem_1301(tmp_path):
+def test_db_720_recompra_soma_dias_e_boot_janela_0610(tmp_path):
     from app.database.db import BRAZIL_TZ, Database
 
     path = str(tmp_path / "bot.db")
@@ -675,7 +675,7 @@ def test_db_720_recompra_soma_dias_e_boot_mantem_1301(tmp_path):
     assert row["provider"] == "kasane720"
     assert depois == antes
     hora = datetime.fromtimestamp(depois, BRAZIL_TZ)
-    assert (hora.hour, hora.minute) == (13, 1)
+    assert (hora.hour, hora.minute) == (6, 10)
 
 
 def test_meus_envios_720_plano_e_historico_etapas():

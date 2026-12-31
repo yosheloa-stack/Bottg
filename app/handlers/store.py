@@ -186,24 +186,24 @@ async def _show_autolike_category(
         title = "<b>AUTO LIKE 720</b>"
         rate = "<b>720 likes por dia</b>"
         provider_text = (
-            "Envio diário automático às <b>13:01</b> (horário de Brasília). "
+            "Envio diário automático às <b>06:10</b> (horário de Brasília).\n"
             "Acompanhe cada envio, com antes e depois, em <b>Meus envios</b>."
         )
     elif code == "autolike2220":
         title = "<b>AUTO LIKE 2220</b>"
         rate = "<b>2.220 likes por dia</b>"
         provider_text = (
-            "Envio diário automático às <b>13:01</b> (horário de Brasília). "
+            "Envio diário automático às <b>04:10</b> (horário de Brasília).\n"
             "Acompanhe cada envio, com antes e depois, em <b>Meus envios</b>."
         )
     elif code == "autolike220":
         title = "<b>AUTO LIKE 220</b>"
         rate = "<b>220 likes por dia</b>"
-        provider_text = "Envio diário automático às <b>04:10</b>."
+        provider_text = "Envio diário automático às <b>04:00</b>."
     else:
         title = "<b>AUTO LIKE 500</b>"
         rate = "<b>aproximadamente 500 a 1.000 likes por dia</b>"
-        provider_text = "Envio diário automático às <b>04:10</b>."
+        provider_text = "Envio diário automático às <b>05:00</b>."
 
     reseller_line = (
         f"\nRevendedor: <b>{discount}% de desconto aplicado</b>"
@@ -243,9 +243,9 @@ async def _show_dynamic_confirmation(
     balance = _from_cents(await db.get_balance_cents(user_id))
 
     if code == "autolike720":
-        daily = "720 likes/dia às 13:01"
+        daily = "720 likes/dia às 06:10"
     elif code == "autolike2220":
-        daily = "2.220 likes/dia às 13:01"
+        daily = "2.220 likes/dia às 04:10"
     elif code == "autolike220":
         daily = "220 likes/dia"
     else:

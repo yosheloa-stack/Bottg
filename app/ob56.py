@@ -8,7 +8,7 @@ todo comando/botão de like do Bottg responde o aviso claro
 - nenhum envio de likes (220/500/720/2220, /like, /like2, 2K legado);
 - nenhum débito de saldo, dia de plano, cota ou crédito;
 - nenhum pedido pago novo de produto de like (Pix/saldo/Binance);
-- rodada diária interna (04:10 e 13:01) não roda nem desconta dia;
+- rodada diária interna (220 04:00, 500 05:00, 2220 04:10, 720 06:10) não roda nem desconta dia;
 - pedido de like já pago antes da trava fica guardado (awaiting_id/
   paid/reserved), sem ativar, sem enviar e sem perder dia: quando
   religar, o cliente reenvia o ID / toca em "Enviar agora" de novo.

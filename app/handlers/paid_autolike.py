@@ -673,7 +673,7 @@ async def _activate_autolike(
             if sub:
                 next_send_ts = sub.get("next_send_at")
     if not next_send_ts and product.delivery in {"autolike720", "autolike2220"}:
-        next_send_ts = _next_1301_epoch()
+        next_send_ts = _next_autolike_window_epoch(product.delivery)
 
     footer = None
     if sem_verificacao:
@@ -688,8 +688,9 @@ async def _activate_autolike(
             "Acompanhe em <b>Meus envios</b>."
         )
     elif product.delivery in {"autolike720", "autolike2220"}:
+        _hora = "06:10" if product.delivery == "autolike720" else "04:10"
         footer = (
-            "Envio diário às <b>13:01</b> (horário de Brasília).\n"
+            f"Envio diário às <b>{_hora}</b> (horário de Brasília).\n"
             "Acompanhe cada envio em <b>Meus envios</b>."
         )
     await send_fancy(
@@ -1351,14 +1352,15 @@ async def notify_autolike_failure(
             )
 
 
-def _next_1301_epoch() -> int:
-    """Próxima janela das 13:01 (horário de Brasília)."""
+def _next_autolike_window_epoch(delivery: str) -> int:
+    """Próxima janela fixa (BRT) da modalidade: 720=06:10, 2220=04:10."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
     tz = ZoneInfo("America/Sao_Paulo")
+    hora, minuto = (6, 10) if delivery == "autolike720" else (4, 10)
     now = datetime.now(tz)
-    target = now.replace(hour=13, minute=1, second=0, microsecond=0)
+    target = now.replace(hour=hora, minute=minuto, second=0, microsecond=0)
     if now >= target:
         target += timedelta(days=1)
     return int(target.timestamp())
