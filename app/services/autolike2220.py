@@ -29,11 +29,11 @@ de dois mil, e pronto"; FF Hub como primeira etapa em 2026-12-31: "Ff hub
   der +0, erro, timeout/incerto ou vier sem contador confiável. A
   falha da primeira etapa fica registrada e alerta o dono; o cliente
   vê só o total medido, sem etapa/provedor.
-- Dia desconta com a etapa 2.000 entregue em qualquer quantidade
-  confirmada (> 0), com ou sem a Reserva. Os dois falharam (2.000 com
-  falha provada 0/não configurado): dia NÃO desconta. Primeira
-  sozinha (segunda falha provada com 0) também NÃO desconta e alerta o
-  dono. Segunda etapa incerta NÃO desconta até resolver (``analise``).
+- Dia desconta com QUALQUER entrega medida > 0 em qualquer etapa
+  (FF Hub, Reserva ou 2.000), Yosh 2027-01-02: enviou 1.258
+  (FF Hub 1.078 + Reserva 180, 2.000 zerou) era pra descontar.
+  Zero medido em tudo: dia NÃO desconta. Incerto sem nenhuma entrega
+  medida: ``analise``, não desconta até resolver.
 - Restart no meio: tentativa ``processando`` vira ``analise`` no boot
   (``recuperar_processando``), nunca re-dispara.
 
@@ -1392,33 +1392,43 @@ class Orquestrador2220:
             prefixos = [p for p in (ffhub_falha, reserva_falha) if p]
             return "; ".join([*prefixos, motivo]) if prefixos else motivo
 
-        if scarpe.nao_configurado:
-            resultado.status = STATUS_NAO_CONFIGURADO
-            resultado.motivo = _motivo_com_reserva(
-                scarpe.erro or "segunda_etapa_nao_configurada"
-            )
-            return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if scarpe.incerto or (scarpe.ok and medido_scarpe is None):
-            # Incerto (ou sucesso sem número confirmado): não desconta
-            # até resolver, mesmo com parcial já confirmado.
-            resultado.status = STATUS_ANALISE
-            resultado.motivo = _motivo_com_reserva(
-                scarpe.erro or "segunda_etapa_incerta"
-            )
-            return await self._fecha(assinatura, resultado, avisar_dono=True)
-        if not resultado.scarpe_entrou:
-            # Os dois falharam (ou primeira sozinha): dia NÃO desconta.
+        # Total medido de TODAS as etapas (só número confirmado conta).
+        total_medido = (
+            (resultado.ffhub_entrou or 0)
+            + (medido or 0)
+            + (resultado.scarpe_entrou or 0)
+        )
+        resultado.total = total_medido
+        if total_medido <= 0:
+            if scarpe.nao_configurado:
+                resultado.status = STATUS_NAO_CONFIGURADO
+                resultado.motivo = _motivo_com_reserva(
+                    scarpe.erro or "segunda_etapa_nao_configurada"
+                )
+                return await self._fecha(
+                    assinatura, resultado, avisar_dono=True
+                )
+            if scarpe.incerto or (scarpe.ok and medido_scarpe is None):
+                # Incerto sem entrega medida: não desconta até resolver.
+                resultado.status = STATUS_ANALISE
+                resultado.motivo = _motivo_com_reserva(
+                    scarpe.erro or "segunda_etapa_incerta"
+                )
+                return await self._fecha(
+                    assinatura, resultado, avisar_dono=True
+                )
+            # Zero medido em tudo: dia NÃO desconta.
             resultado.status = STATUS_FALHA
             resultado.motivo = _motivo_com_reserva(
                 scarpe.erro or "segunda_etapa_zero"
             )
             return await self._fecha(assinatura, resultado, avisar_dono=True)
 
-        # Etapa 2.000 entregou (qualquer quantidade): dia desconta,
-        # com ou sem a Reserva.
+        # Qualquer entrega medida > 0 desconta o dia 1x (Yosh 02/01),
+        # mesmo se a etapa 2.000 zerou/falhou/incerta.
         resultado.dia_descontado = True
         if (
-            resultado.scarpe_entrou >= META_SEGUNDA_ETAPA
+            (resultado.scarpe_entrou or 0) >= META_SEGUNDA_ETAPA
             and not reserva_falha
         ):
             resultado.status = STATUS_ENTREGUE
@@ -1431,8 +1441,9 @@ class Orquestrador2220:
         else:
             resultado.status = STATUS_PARCIAL
             resultado.motivo = _motivo_com_reserva(
-                f"parcial_{resultado.scarpe_entrou}_de_{META_SEGUNDA_ETAPA}"
-                if resultado.scarpe_entrou < META_SEGUNDA_ETAPA
+                scarpe.erro
+                or f"parcial_{resultado.scarpe_entrou or 0}_de_{META_SEGUNDA_ETAPA}"
+                if (resultado.scarpe_entrou or 0) < META_SEGUNDA_ETAPA
                 else "total_abaixo_de_2220"
             )
         return await self._fecha(
@@ -1444,6 +1455,84 @@ class Orquestrador2220:
                 or bool(ffhub_falha)
             ),
         )
+
+    async def reconciliar_entregas_sem_desconto(
+        self, *, desde: str = "2027-01-02"
+    ) -> int:
+        """Desconta 1x tentativas já entregues (total>0) sem desconto.
+
+        Correção Yosh 02/01: entrega medida em qualquer etapa desconta.
+        Tentativas da rodada de 02/01 fecharam com total>0 e
+        dia_descontado=0 pela regra antiga (só 2.000). Claim atômico
+        dia_descontado 0->1 por tentativa (UNIQUE assinatura+data):
+        restart/replay nunca desconta duas vezes. Só desde ``desde``
+        pra não mexer em histórico antigo já resolvido de outro jeito.
+        """
+        if self._aplicar_dia is None:
+            return 0
+        async with self._conn.execute(
+            "SELECT * FROM autolike2220_attempts "
+            "WHERE data_brt >= ? AND dia_descontado = 0 "
+            "AND COALESCE(total_entrou, 0) > 0 "
+            "AND status != 'processando' ORDER BY data_brt, id",
+            (desde,),
+        ) as cursor:
+            pendentes = [
+                _linha_para_dict(row) for row in await cursor.fetchall()
+            ]
+        aplicadas = 0
+        for tentativa in pendentes:
+            agora_ts = int(_em_brt(self._clock()).timestamp())
+            cursor = await self._conn.execute(
+                "UPDATE autolike2220_attempts "
+                "SET dia_descontado = 1, status = 'parcial', "
+                "motivo = COALESCE(motivo, '') || "
+                "'; reconciliado_total_medido', atualizado_em = ? "
+                "WHERE id = ? AND dia_descontado = 0 "
+                "AND COALESCE(total_entrou, 0) > 0",
+                (agora_ts, int(tentativa["id"])),
+            )
+            await self._conn.commit()
+            if not cursor.rowcount:
+                continue  # outro boot já aplicou
+            resultado = Resultado2220(
+                status=STATUS_PARCIAL,
+                subscription_id=int(tentativa["subscription_id"]),
+                data_brt=str(tentativa["data_brt"]),
+                game_id=str(tentativa["game_id"]),
+                nick=tentativa.get("nick"),
+                antes=tentativa.get("ffhub_antes")
+                or tentativa.get("reserva_antes"),
+                ffhub_entrou=tentativa.get("ffhub_entrou"),
+                reserva_entrou=tentativa.get("reserva_entrou"),
+                scarpe_entrou=tentativa.get("scarpe_entrou"),
+                total=int(tentativa["total_entrou"]),
+                depois=tentativa.get("scarpe_depois")
+                or tentativa.get("reserva_depois")
+                or tentativa.get("ffhub_depois"),
+                dia_descontado=True,
+                motivo="reconciliado_total_medido",
+                tentativa_id=int(tentativa["id"]),
+            )
+            try:
+                await self._aplicar_dia(
+                    {"id": resultado.subscription_id}, resultado
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "Auto Like 2220: reconciliar aplicar_dia falhou "
+                    "sub=%s data=%s; razão já marcado, conferir manual",
+                    resultado.subscription_id, resultado.data_brt,
+                )
+                continue
+            aplicadas += 1
+            logger.info(
+                "Auto Like 2220 reconciliado | sub=%s data=%s total=%s "
+                "dia_descontado=True",
+                resultado.subscription_id, resultado.data_brt,
+                resultado.total,
+            )
+        return aplicadas
 
     async def completar_gate_falhou(
         self,
@@ -1706,8 +1795,8 @@ class Orquestrador2220:
                 motivo=resultado.motivo,
                 concluido_em=agora_ts,
             )
-        if resultado.scarpe_entrou and resultado.scarpe_entrou > 0:
-            # Etapa 2.000 entregue (medida). Cooldown desativado: o próximo
+        if resultado.dia_descontado:
+            # Entrega medida descontou o dia. Cooldown desativado: o próximo
             # envio é simplesmente a janela fixa do dia seguinte, sem
             # empurrão de 24h+2min.
             entregue_em = resultado.etapa2000_entregue_em or agora_ts

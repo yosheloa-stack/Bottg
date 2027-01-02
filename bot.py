@@ -1269,6 +1269,21 @@ async def main() -> None:
     )
     logger.info("Agendador de pedidos antigos 2000 reservados iniciado (04:10 BRT).")
 
+    # Yosh 02/01: entrega medida em qualquer etapa desconta o dia.
+    # Reconcilia tentativas de 02/01+ entregues sem desconto (1x,
+    # claim no razão) antes da rodada.
+    try:
+        _reconciliadas = (
+            await autolike2220.reconciliar_entregas_sem_desconto()
+        )
+        if _reconciliadas:
+            logger.info(
+                "Auto Like 2220: %s entrega(s) reconciliada(s) "
+                "com desconto do dia", _reconciliadas,
+            )
+    except Exception:  # noqa: BLE001 - não derruba o boot
+        logger.exception("Falha ao reconciliar Auto Like 2220 no boot")
+
     autolike2220_task = asyncio.create_task(
         watch_autolike1301(bot, db, autolike2220, autolike720),
         name="autolike720-2220-watcher",

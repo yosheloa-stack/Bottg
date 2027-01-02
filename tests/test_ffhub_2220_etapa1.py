@@ -1,8 +1,8 @@
 """Auto Like 2220: FF Hub como 1a etapa (Yosh 31/12: "Ff hub + reserva + 2220").
 
 FF Hub roda antes da Reserva, best-effort e SEM gate. Mede o "antes" real do
-dia e soma ao total; falhar não trava a Reserva nem o 2.000. O dia continua
-descontando SÓ quando o 2.000 entrega. Tudo mock: sem rede, sem envio real.
+dia e soma ao total; falhar não trava a Reserva nem o 2.000. O dia desconta com qualquer
+entrega medida > 0 (Yosh 02/01). Tudo mock: sem rede, sem envio real.
 """
 from __future__ import annotations
 
@@ -227,23 +227,68 @@ def test_ffhub_excecao_nao_trava():
     assert tentativa["ffhub_status"] == "incerto"
 
 
-# ── dia desconta SÓ no 2.000, mesmo com FF Hub + Reserva entregues ─────
+# ── dia desconta com qualquer entrega medida (Yosh 02/01) ─────────────
 
 
-def test_dia_desconta_so_no_2000_mesmo_com_ffhub_e_reserva():
+def test_dia_desconta_com_ffhub_e_reserva_mesmo_2000_zero():
+    # Caso Yosh 02/01: FF Hub 1.078 + Reserva 180, 2.000 zerou,
+    # total 1.258 entregue era pra descontar o dia.
     cen = Cenario(
-        ffhub=etapa_ok(antes=1000, entrou=500),
-        reserva=etapa_ok(antes=1500, entrou=220),
+        ffhub=etapa_ok(antes=92675, entrou=1078),
+        reserva=etapa_ok(antes=93753, entrou=180),
         userbot=userbot_falha_provada(),
     )
     resultado, tentativa = roda(cen)
-    # FF Hub (500) e Reserva (220) entregaram, mas o 2.000 falhou:
-    # dia NÃO desconta.
+    assert resultado.total == 1258
+    assert resultado.dia_descontado is True
+    assert tentativa["dia_descontado"] == 1
+    assert tentativa["total_entrou"] == 1258
+
+
+def test_zero_em_tudo_nao_desconta():
+    cen = Cenario(
+        ffhub=etapa_ok(antes=1000, entrou=0),
+        reserva=etapa_ok(antes=1000, entrou=0),
+        userbot=userbot_falha_provada(),
+    )
+    resultado, tentativa = roda(cen)
     assert resultado.status == STATUS_FALHA
+    assert resultado.total == 0
     assert resultado.dia_descontado is False
-    assert resultado.ffhub_entrou == 500
-    assert resultado.reserva_entrou == 220
     assert tentativa["dia_descontado"] == 0
+
+
+def test_reconciliar_entrega_sem_desconto_uma_vez():
+    async def _main():
+        cen = Cenario(
+            ffhub=etapa_ok(antes=92675, entrou=1078),
+            reserva=etapa_ok(antes=93753, entrou=180),
+            userbot=userbot_falha_provada(),
+        )
+        aplicadas = []
+        async def aplicar(sub, resultado):
+            aplicadas.append((sub["id"], resultado.total))
+            return 1
+        cen.aplicar_dia = aplicar
+        _r, _t, orq, conn = await _roda(cen, data="2027-01-02")
+        try:
+            # Simula regra antiga: entregue sem desconto.
+            await conn.execute(
+                "UPDATE autolike2220_attempts SET dia_descontado = 0, "
+                "status = 'falha'"
+            )
+            await conn.commit()
+            aplicadas.clear()
+            assert await orq.reconciliar_entregas_sem_desconto() == 1
+            assert aplicadas == [(7, 1258)]
+            # Replay/restart: nunca desconta duas vezes.
+            assert await orq.reconciliar_entregas_sem_desconto() == 0
+            assert aplicadas == [(7, 1258)]
+            tentativa = await obter_tentativa(conn, 7, "2027-01-02")
+            assert tentativa["dia_descontado"] == 1
+        finally:
+            await conn.close()
+    asyncio.run(_main())
 
 
 # ── replay: segundo toque no mesmo dia preserva FF Hub ─────────────────
