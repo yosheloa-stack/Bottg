@@ -988,9 +988,12 @@ async def broadcast_send(
 
 
 # ---------------------------------------------------------------------------
-# Moderação de grupo: /banir e /desbanir (Yosh 02/01)
-# Só dono (ADMIN_IDS) ou administrador do grupo; confirmação por botão;
-# alvo por resposta, ID numérico ou @username; log privado pro dono.
+# Moderação: /banir e /desbanir (Yosh 02/01)
+# Grupo: dono ou admin do grupo, alvo por resposta/ID/@username.
+# PV (só dono): /banir <ID ou @username> [motivo] remove a pessoa de
+# TODOS os grupos onde o bot é admin com permissão de banir, sem avisar
+# em nenhum grupo; /banir <ID_GRUPO> <ID ou @username> [motivo] = 1 grupo.
+# Confirmação por botão no PV/grupo e log privado pro dono.
 # ---------------------------------------------------------------------------
 import time as _time
 
@@ -1034,6 +1037,22 @@ async def _bot_can_restrict(bot: Bot, chat_id: int) -> bool:
     )
 
 
+async def _resolve_target_token(token: str, bot: Bot):
+    """(user_id, label) de um token ID numérico ou @username."""
+    token = (token or "").strip()
+    if token.isdigit():
+        return int(token), f"ID {token}"
+    if token.startswith("@") and len(token) > 1:
+        try:
+            chat = await bot.get_chat(token)
+        except Exception:  # noqa: BLE001
+            return None, ""
+        if getattr(chat, "type", "") != "private":
+            return None, ""
+        return int(chat.id), _ban_label(chat)
+    return None, ""
+
+
 async def _resolve_ban_target(message: Message, bot: Bot):
     """(user_id, label, motivo) por resposta, ID, @username ou menção."""
     text = (message.text or "").strip()
@@ -1052,41 +1071,23 @@ async def _resolve_ban_target(message: Message, bot: Bot):
     if not args:
         return None, "", ""
     token, _, resto = args.partition(" ")
-    token = token.strip()
-    if token.isdigit():
-        return int(token), f"ID {token}", resto.strip()
-    if token.startswith("@") and len(token) > 1:
-        try:
-            chat = await bot.get_chat(token)
-        except Exception:  # noqa: BLE001
-            return None, "", ""
-        if getattr(chat, "type", "") != "private":
-            return None, "", ""
-        return int(chat.id), _ban_label(chat), resto.strip()
-    return None, "", ""
+    target_id, label = await _resolve_target_token(token, bot)
+    return target_id, label, resto.strip()
 
 
-async def _cmd_moderacao(message: Message, bot: Bot, config: Config, acao: str) -> None:
-    verbo = "banir" if acao == "ban" else "desbanir"
-    if message.chat.type not in {"group", "supergroup"}:
-        await message.answer("Esse comando só funciona dentro do grupo.")
-        return
-    requester_id = await _mod_authorized(message, bot, config)
-    if not requester_id:
-        await message.answer("Só o dono ou administrador do grupo pode usar isso.")
-        return
-    if not await _bot_can_restrict(bot, message.chat.id):
-        await message.answer(
-            "Preciso ser administrador do grupo com permissão de banir usuários."
-        )
-        return
-    target_id, label, motivo = await _resolve_ban_target(message, bot)
-    if not target_id:
-        await message.answer(
-            f"Uso: responda a mensagem da pessoa com /{verbo}, "
-            f"ou /{verbo} <ID ou @username> [motivo]."
-        )
-        return
+async def _ban_prepare(
+    message: Message,
+    bot: Bot,
+    config: Config,
+    acao: str,
+    requester_id: int,
+    chats: list[tuple[int, str]],
+    target_id: int,
+    label: str,
+    motivo: str,
+    todos: bool = False,
+) -> None:
+    """Valida proteções e pede confirmação (nada executa sem confirmar)."""
     me = await bot.get_me()
     if target_id == me.id:
         await message.answer("Não dá pra me banir pelo meu próprio comando.")
@@ -1095,22 +1096,25 @@ async def _cmd_moderacao(message: Message, bot: Bot, config: Config, acao: str) 
         if target_id in {int(x) for x in config.admin_ids} or target_id in OWNER_IDS:
             await message.answer("Dono do bot não pode ser banido.")
             return
-        if message.from_user and target_id == message.from_user.id:
+        if target_id == requester_id:
             await message.answer("Você não pode se banir.")
             return
-        try:
-            member = await bot.get_chat_member(message.chat.id, target_id)
-        except Exception:  # noqa: BLE001
-            member = None
-        if member is not None and getattr(member, "status", "") in {
-            "creator",
-            "administrator",
-        }:
-            await message.answer("Administrador do grupo não pode ser banido por aqui.")
-            return
-        if member is not None and getattr(member, "status", "") == "kicked":
-            await message.answer(f"{label} já está banido deste grupo.")
-            return
+        if not todos and len(chats) == 1:
+            try:
+                member = await bot.get_chat_member(chats[0][0], target_id)
+            except Exception:  # noqa: BLE001
+                member = None
+            if member is not None and getattr(member, "status", "") in {
+                "creator",
+                "administrator",
+            }:
+                await message.answer(
+                    "Administrador do grupo não pode ser banido por aqui."
+                )
+                return
+            if member is not None and getattr(member, "status", "") == "kicked":
+                await message.answer(f"{label} já está banido deste grupo.")
+                return
 
     agora = _time.time()
     for tok in [t for t, p in _BAN_PENDING.items() if p["expira"] < agora]:
@@ -1118,16 +1122,37 @@ async def _cmd_moderacao(message: Message, bot: Bot, config: Config, acao: str) 
     token = secrets.token_urlsafe(9)
     _BAN_PENDING[token] = {
         "acao": acao,
-        "chat_id": int(message.chat.id),
-        "chat_title": message.chat.title or str(message.chat.id),
+        "chats": chats,
+        "todos": todos,
         "target_id": int(target_id),
         "label": label,
         "motivo": motivo,
         "requester_id": int(requester_id),
         "expira": agora + _BAN_TTL,
     }
-    titulo = "Banir do grupo?" if acao == "ban" else "Desbanir do grupo?"
-    texto = f"<b>{titulo}</b>\n\nUsuário: {label}\nID: <code>{target_id}</code>"
+    if todos:
+        titulo = (
+            "Remover de TODOS os grupos?"
+            if acao == "ban"
+            else "Desbanir de TODOS os grupos?"
+        )
+        nomes = "\n".join(
+            f"• {html.escape(title)} (<code>{chat_id}</code>)"
+            for chat_id, title in chats[:20]
+        )
+        if len(chats) > 20:
+            nomes += f"\n• … e mais {len(chats) - 20} grupo(s)"
+        texto = (
+            f"<b>{titulo}</b>\n\nUsuário: {label}\nID: <code>{target_id}</code>\n"
+            f"Grupos onde sou admin: <b>{len(chats)}</b>\n{nomes}\n"
+            "Sem aviso em nenhum grupo."
+        )
+    else:
+        titulo = "Banir do grupo?" if acao == "ban" else "Desbanir do grupo?"
+        texto = (
+            f"<b>{titulo}</b>\n\nUsuário: {label}\nID: <code>{target_id}</code>\n"
+            f"Grupo: {html.escape(chats[0][1])} (<code>{chats[0][0]}</code>)"
+        )
     if motivo:
         texto += f"\nMotivo: {html.escape(motivo)}"
     texto += "\n\nConfirme em até 2 minutos."
@@ -1148,14 +1173,130 @@ async def _cmd_moderacao(message: Message, bot: Bot, config: Config, acao: str) 
     )
 
 
+async def _cmd_moderacao_pv(
+    message: Message, bot: Bot, config: Config, acao: str, db
+) -> None:
+    """PV do dono: sem grupo = todos os grupos; com ID do grupo = só ele."""
+    verbo = "banir" if acao == "ban" else "desbanir"
+    owner_id = await resolve_owner_id(message, bot, config)
+    if not owner_id:
+        await message.answer("Só o dono pode usar isso no privado.")
+        return
+    text = (message.text or "").strip()
+    parts = text.split(maxsplit=1)
+    args = parts[1].strip() if len(parts) > 1 else ""
+    tokens = args.split()
+    if not tokens:
+        await message.answer(
+            f"Uso no privado:\n"
+            f"<code>/{verbo} &lt;ID ou @username&gt; [motivo]</code> — "
+            f"{'remove' if acao == 'ban' else 'desbane'} de <b>todos</b> os "
+            f"grupos onde sou admin, sem avisar nos grupos.\n"
+            f"<code>/{verbo} &lt;ID_GRUPO&gt; &lt;ID ou @username&gt; [motivo]</code>"
+            f" — só naquele grupo."
+        )
+        return
+
+    # Forma 1 grupo: /banir -100123456 444 motivo
+    if re.fullmatch(r"-\d+", tokens[0]) and len(tokens) >= 2:
+        chat_id = int(tokens[0])
+        target_id, label = await _resolve_target_token(tokens[1], bot)
+        if not target_id:
+            await message.answer("Usuário inválido. Use ID numérico ou @username.")
+            return
+        motivo = " ".join(tokens[2:])
+        if not await _bot_can_restrict(bot, chat_id):
+            await message.answer(
+                "Não sou administrador desse grupo com permissão de banir "
+                "(ou o ID do grupo está errado)."
+            )
+            return
+        try:
+            chat = await bot.get_chat(chat_id)
+            title = getattr(chat, "title", None) or str(chat_id)
+        except Exception:  # noqa: BLE001
+            title = str(chat_id)
+        await _ban_prepare(
+            message, bot, config, acao, int(owner_id),
+            [(chat_id, title)], target_id, label, motivo,
+        )
+        return
+
+    # Forma todos: /banir 444 motivo
+    target_id, label = await _resolve_target_token(tokens[0], bot)
+    if not target_id:
+        await message.answer(
+            f"Uso: <code>/{verbo} &lt;ID ou @username&gt; [motivo]</code>"
+        )
+        return
+    motivo = " ".join(tokens[1:])
+    if db is None:
+        await message.answer("Banco indisponível pra listar os grupos agora.")
+        return
+    try:
+        grupos = await db.list_bot_groups(active_only=True)
+    except Exception:  # noqa: BLE001
+        logger.exception("Falha ao listar grupos pra moderação no PV")
+        await message.answer("Não consegui listar os grupos agora.")
+        return
+    chats: list[tuple[int, str]] = []
+    for grupo in grupos:
+        chat_id = int(grupo["chat_id"])
+        if await _bot_can_restrict(bot, chat_id):
+            chats.append((chat_id, grupo.get("title") or str(chat_id)))
+    if not chats:
+        await message.answer(
+            "Não sou administrador com permissão de banir em nenhum grupo "
+            "registrado. Me promova a admin do grupo primeiro."
+        )
+        return
+    await _ban_prepare(
+        message, bot, config, acao, int(owner_id),
+        chats, target_id, label, motivo, todos=True,
+    )
+
+
+async def _cmd_moderacao(
+    message: Message, bot: Bot, config: Config, acao: str, db=None
+) -> None:
+    verbo = "banir" if acao == "ban" else "desbanir"
+    if message.chat.type == "private":
+        await _cmd_moderacao_pv(message, bot, config, acao, db)
+        return
+    if message.chat.type not in {"group", "supergroup"}:
+        await message.answer("Esse comando só funciona no grupo ou no meu privado.")
+        return
+    requester_id = await _mod_authorized(message, bot, config)
+    if not requester_id:
+        await message.answer("Só o dono ou administrador do grupo pode usar isso.")
+        return
+    if not await _bot_can_restrict(bot, message.chat.id):
+        await message.answer(
+            "Preciso ser administrador do grupo com permissão de banir usuários."
+        )
+        return
+    target_id, label, motivo = await _resolve_ban_target(message, bot)
+    if not target_id:
+        await message.answer(
+            f"Uso: responda a mensagem da pessoa com /{verbo}, "
+            f"ou /{verbo} <ID ou @username> [motivo]."
+        )
+        return
+    await _ban_prepare(
+        message, bot, config, acao, int(requester_id),
+        [(int(message.chat.id), message.chat.title or str(message.chat.id))],
+        target_id, label, motivo,
+    )
+
+
 @router.message(Command("banir", "ban"))
-async def cmd_banir(message: Message, bot: Bot, config: Config) -> None:
-    await _cmd_moderacao(message, bot, config, "ban")
+async def cmd_banir(message: Message, bot: Bot, config: Config, db: Database = None) -> None:
+    await _cmd_moderacao(message, bot, config, "ban", db)
 
 
 @router.message(Command("desbanir", "unban"))
-async def cmd_desbanir(message: Message, bot: Bot, config: Config) -> None:
-    await _cmd_moderacao(message, bot, config, "unban")
+async def cmd_desbanir(message: Message, bot: Bot, config: Config, db: Database = None) -> None:
+    await _cmd_moderacao(message, bot, config, "unban", db)
 
 
 @router.callback_query(F.data.startswith("banmod:"))
@@ -1177,34 +1318,78 @@ async def cb_moderacao(query: CallbackQuery, bot: Bot, config: Config) -> None:
         await query.answer()
         return
     acao = pendente["acao"]
-    try:
-        if acao == "ban":
-            await bot.ban_chat_member(pendente["chat_id"], pendente["target_id"])
-        else:
-            await bot.unban_chat_member(
-                pendente["chat_id"], pendente["target_id"], only_if_banned=True
+    ok_chats: list[tuple[int, str]] = []
+    falhas: list[tuple[int, str, str]] = []
+    protegidos: list[tuple[int, str]] = []
+    for chat_id, title in pendente["chats"]:
+        if acao == "ban" and pendente["todos"]:
+            # Admin/criador daquele grupo não sai por aqui; pula só ele.
+            try:
+                member = await bot.get_chat_member(chat_id, pendente["target_id"])
+            except Exception:  # noqa: BLE001
+                member = None
+            if member is not None and getattr(member, "status", "") in {
+                "creator",
+                "administrator",
+            }:
+                protegidos.append((chat_id, title))
+                continue
+        try:
+            if acao == "ban":
+                await bot.ban_chat_member(chat_id, pendente["target_id"])
+            else:
+                await bot.unban_chat_member(
+                    chat_id, pendente["target_id"], only_if_banned=True
+                )
+            ok_chats.append((chat_id, title))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "Falha ao %s user=%s chat=%s", acao, pendente["target_id"], chat_id
             )
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Falha ao %s user=%s chat=%s", acao, pendente["target_id"], pendente["chat_id"])
-        await query.message.edit_text(
-            f"Não consegui {'banir' if acao == 'ban' else 'desbanir'}: {html.escape(str(exc))}"
-        )
-        await query.answer()
-        return
+            falhas.append((chat_id, title, str(exc)))
     feito = "banido" if acao == "ban" else "desbanido"
-    await query.message.edit_text(
-        f"✅ {pendente['label']} (ID <code>{pendente['target_id']}</code>) foi {feito} do grupo."
-    )
+    if pendente["todos"]:
+        texto = (
+            f"✅ {pendente['label']} (ID <code>{pendente['target_id']}</code>) "
+            f"foi {feito} de <b>{len(ok_chats)}/{len(pendente['chats'])}</b> "
+            f"grupo(s), sem aviso nos grupos."
+        )
+        if protegidos:
+            texto += (
+                f"\nPulados (admin do grupo): "
+                + ", ".join(html.escape(t) for _, t in protegidos)
+            )
+        if falhas:
+            texto += "\nFalhas: " + ", ".join(
+                f"{html.escape(t)} ({html.escape(e)})" for _, t, e in falhas
+            )
+        await query.message.edit_text(texto)
+    elif falhas:
+        await query.message.edit_text(
+            f"Não consegui {'banir' if acao == 'ban' else 'desbanir'}: "
+            f"{html.escape(falhas[0][2])}"
+        )
+    else:
+        await query.message.edit_text(
+            f"✅ {pendente['label']} (ID <code>{pendente['target_id']}</code>) "
+            f"foi {feito} do grupo."
+        )
     await query.answer()
+    if not ok_chats:
+        return
     logger.info(
-        "MODERACAO %s | chat=%s target=%s por=%s motivo=%s",
-        acao, pendente["chat_id"], pendente["target_id"],
+        "MODERACAO %s | chats=%s target=%s por=%s motivo=%s",
+        acao, [c for c, _ in ok_chats], pendente["target_id"],
         pendente["requester_id"], pendente["motivo"] or "-",
+    )
+    grupos_log = "\n".join(
+        f"• {html.escape(title)} (<code>{chat_id}</code>)" for chat_id, title in ok_chats
     )
     log = (
         f"🛡️ <b>Moderação Bottg</b>\n"
-        f"Ação: {'banimento' if acao == 'ban' else 'desbanimento'}\n"
-        f"Grupo: {html.escape(str(pendente['chat_title']))} (<code>{pendente['chat_id']}</code>)\n"
+        f"Ação: {'banimento' if acao == 'ban' else 'desbanimento'}"
+        f"{' (todos os grupos, via PV)' if pendente['todos'] else ''}\n"
+        f"Grupo(s):\n{grupos_log}\n"
         f"Usuário: {pendente['label']} (ID <code>{pendente['target_id']}</code>)\n"
         f"Por: ID <code>{pendente['requester_id']}</code>"
     )

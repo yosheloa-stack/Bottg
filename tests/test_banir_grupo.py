@@ -76,9 +76,13 @@ class FakeBot:
         self.banned=[]; self.unbanned=[]; self.sent=[]
     async def get_me(self): return NS(id=999, full_name="Bottg", username="bottg")
     async def get_chat_member(self, chat_id, user_id):
+        if user_id==999 and chat_id==-1003:
+            return NS(status="member", can_restrict_members=False)
         return NS(status=self.members.get(user_id,"member"),
                   can_restrict_members=(user_id==999))
     async def get_chat(self, ref):
+        if isinstance(ref,int):
+            return NS(id=ref,type="supergroup",title=f"Grupo {ref}")
         assert ref=="@alvo"; return NS(id=TARGET,type="private",full_name="Alvo",username="alvo")
     async def ban_chat_member(self, chat_id, user_id): self.banned.append((chat_id,user_id))
     async def unban_chat_member(self, chat_id, user_id, only_if_banned=False):
@@ -88,7 +92,8 @@ class FakeBot:
 class FakeMsg:
     def __init__(self, text, from_id, chat_type="supergroup", reply=None):
         self.text=text; self.from_user=NS(id=from_id,full_name="Quem",username="quem")
-        self.chat=NS(id=-1001,type=chat_type,title="Grupo Teste")
+        self.chat=NS(id=from_id if chat_type=="private" else -1001,
+                     type=chat_type,title="Grupo Teste")
         self.reply_to_message=reply; self.entities=[]; self.answers=[]
     async def answer(self, text, reply_markup=None):
         self.answers.append((text,reply_markup)); return self
@@ -134,9 +139,41 @@ async def main():
     assert "Dono do bot" in m.answers[-1][0]
     m=FakeMsg(f"/banir {ADMIN}", OWNER); await admin.cmd_banir(m,bot,config)
     assert "Administrador do grupo" in m.answers[-1][0]; ok+=1
-    # 6 privado recusado
-    m=FakeMsg("/banir 444", OWNER, chat_type="private"); await admin.cmd_banir(m,bot,config)
-    assert "só funciona dentro do grupo" in m.answers[-1][0]; ok+=1
-    print(f"OK {ok}/6 cenários; banned={bot.banned} unbanned={bot.unbanned} logs_dono={len(bot.sent)}")
+    # 6 PV não-dono recusado
+    class FakeDB:
+        async def list_bot_groups(self, active_only=True):
+            return [{"chat_id":-1001,"title":"Grupo Um"},
+                    {"chat_id":-1002,"title":"Grupo Dois"},
+                    {"chat_id":-1003,"title":"Grupo Sem Admin"}]
+    db=FakeDB()
+    m=FakeMsg("/banir 444", USER, chat_type="private")
+    await admin.cmd_banir(m,bot,config,db)
+    assert "Só o dono" in m.answers[-1][0] and not admin._BAN_PENDING; ok+=1
+    # 7 PV dono: remove de TODOS os grupos onde bot é admin, sem aviso
+    bot.banned.clear(); bot.sent.clear()
+    m=FakeMsg("/banir @alvo spam", OWNER, chat_type="private")
+    await admin.cmd_banir(m,bot,config,db)
+    assert "TODOS os grupos" in m.answers[-1][0]
+    assert "Grupo Um" in m.answers[-1][0] and "Grupo Dois" in m.answers[-1][0]
+    assert "Sem Admin" not in m.answers[-1][0]
+    tok=token_of(m)
+    q=FakeQuery(f"banmod:ok:{tok}", OWNER); await admin.cb_moderacao(q,bot,config)
+    assert sorted(bot.banned)==[(-1002,TARGET),(-1001,TARGET)], bot.banned
+    assert "2/2" in q.edits[-1] and bot.sent and bot.sent[0][0]==OWNER; ok+=1
+    # 8 PV dono: ID_GRUPO + user = só aquele grupo; cancelar não executa
+    bot.banned.clear()
+    m=FakeMsg("/banir -1002 444 flood", OWNER, chat_type="private")
+    await admin.cmd_banir(m,bot,config,db)
+    tok=token_of(m)
+    q=FakeQuery(f"banmod:no:{tok}", OWNER); await admin.cb_moderacao(q,bot,config)
+    assert not bot.banned; ok+=1
+    # 9 PV desbanir todos
+    bot.unbanned.clear()
+    m=FakeMsg("/desbanir 444", OWNER, chat_type="private")
+    await admin.cmd_desbanir(m,bot,config,db)
+    tok=token_of(m)
+    q=FakeQuery(f"banmod:ok:{tok}", OWNER); await admin.cb_moderacao(q,bot,config)
+    assert sorted(bot.unbanned)==[(-1002,TARGET,True),(-1001,TARGET,True)]; ok+=1
+    print(f"OK {ok}/9 cenários; banned={bot.banned} unbanned={bot.unbanned} logs_dono={len(bot.sent)}")
 
 asyncio.run(main())
